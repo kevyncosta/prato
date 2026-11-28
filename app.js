@@ -548,26 +548,61 @@ async function detectCode(cv) {
   return null;
 }
 let camStream = null, camTimer = null;
-async function getRearStream(hi) {
-  const base = { width: { ideal: hi ? 3840 : 1920 }, height: { ideal: hi ? 2160 : 1080 } };
+// Muitos Android têm várias câmeras traseiras; o Chrome às vezes escolhe a ultra-angular,
+// que não tem foco automático. Procuramos a traseira com foco contínuo e guardamos a escolha.
+const CAMKEY = 'prato_cam';
+const camSize = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+const hasAF = (t) => { try { const c = t.getCapabilities ? t.getCapabilities() : {}; return !!(c.focusMode && c.focusMode.includes('continuous')); } catch (e) { return false; } };
+const isFront = (t) => { const s = t.getSettings ? t.getSettings() : {}; return s.facingMode === 'user' || /front|frontal|user|selfie/i.test(t.label); };
+async function openDev(id) { return navigator.mediaDevices.getUserMedia({ video: { ...camSize, deviceId: { exact: id } } }); }
+async function getRearStream() {
+  let saved = null; try { saved = localStorage.getItem(CAMKEY); } catch (e) {}
+  if (saved) { try { const st = await openDev(saved); const t = st.getVideoTracks()[0]; if (!isFront(t)) return st; st.getTracks().forEach((x) => x.stop()); } catch (e) {} }
   let st;
-  try { st = await navigator.mediaDevices.getUserMedia({ video: { ...base, facingMode: { exact: 'environment' } } }); }
-  catch (e) { st = await navigator.mediaDevices.getUserMedia({ video: { ...base, facingMode: 'environment' } }); }
-  let t = st.getVideoTracks()[0], set = t.getSettings ? t.getSettings() : {};
-  if (set.facingMode === 'user' || /front|frontal|user|selfie/i.test(t.label)) {
-    const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
-    const back = devs.find((d) => /back|rear|tras|environment/i.test(d.label)) || devs[devs.length - 1];
-    if (back && back.deviceId && back.deviceId !== set.deviceId) { st.getTracks().forEach((x) => x.stop()); st = await navigator.mediaDevices.getUserMedia({ video: { ...base, deviceId: { exact: back.deviceId } } }); t = st.getVideoTracks()[0]; }
+  try { st = await navigator.mediaDevices.getUserMedia({ video: { ...camSize, facingMode: { exact: 'environment' } } }); }
+  catch (e) { st = await navigator.mediaDevices.getUserMedia({ video: { ...camSize, facingMode: 'environment' } }); }
+  let t = st.getVideoTracks()[0];
+  if (!hasAF(t) || isFront(t)) {
+    const cur = t.getSettings ? t.getSettings().deviceId : null;
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput' && d.deviceId && d.deviceId !== cur && !/front|frontal|user|selfie/i.test(d.label));
+    // câmera principal costuma ser a de menor número ("camera2 0, facing back")
+    devs.sort((a, b) => (parseInt((a.label.match(/\d+/) || [99])[0]) - parseInt((b.label.match(/\d+/) || [99])[0])));
+    for (const d of devs) {
+      let s2; try { s2 = await openDev(d.deviceId); } catch (e) { continue; }
+      const t2 = s2.getVideoTracks()[0];
+      if (hasAF(t2) && !isFront(t2)) { st.getTracks().forEach((x) => x.stop()); st = s2; t = t2; break; }
+      s2.getTracks().forEach((x) => x.stop());
+    }
   }
-  try { const caps = t.getCapabilities ? t.getCapabilities() : {}; if (caps.focusMode && caps.focusMode.includes('continuous')) await t.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {}
+  if (!isFront(t)) { try { localStorage.setItem(CAMKEY, t.getSettings().deviceId); } catch (e) {} }
   return st;
 }
+async function camFocus(x, y) {
+  const t = camStream && camStream.getVideoTracks()[0]; if (!t) return;
+  const c = t.getCapabilities ? t.getCapabilities() : {};
+  try {
+    if (c.focusMode && c.focusMode.includes('single-shot')) {
+      const adv = { focusMode: 'single-shot' };
+      if (x != null) adv.pointsOfInterest = [{ x, y }];
+      await t.applyConstraints({ advanced: [adv] });
+      await new Promise((r) => setTimeout(r, 700));
+    }
+    if (c.focusMode && c.focusMode.includes('continuous')) await t.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+  } catch (e) {}
+}
+function camZoom(z) { const t = camStream && camStream.getVideoTracks()[0]; if (t) t.applyConstraints({ advanced: [{ zoom: z }] }).catch(() => {}); S.reg.zoom = z; }
 async function openCam(kind) {
   stopCam();
-  try { camStream = await getRearStream(kind === 'label'); } catch (e) { toast('Não consegui abrir a câmera. Libere a câmera para o site nas configurações do Chrome.'); return; }
+  try { camStream = await getRearStream(); } catch (e) { toast('Não consegui abrir a câmera. Libere a câmera para o site nas configurações do Chrome.'); return; }
   S.reg.cam = kind; render();
   if (kind === 'scan' && !nativeOk) getZx().catch(() => {});
   const v = document.getElementById('cam'); v.srcObject = camStream; await v.play().catch(() => {});
+  const tr = camStream.getVideoTracks()[0], caps = tr.getCapabilities ? tr.getCapabilities() : {};
+  if (caps.focusMode && caps.focusMode.includes('continuous')) tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+  S.reg.zoomCaps = caps.zoom && caps.zoom.max > caps.zoom.min ? { min: caps.zoom.min, max: Math.min(caps.zoom.max, 4), step: caps.zoom.step || 0.1 } : null;
+  // um pouco de zoom deixa segurar o celular mais longe, onde a lente consegue focar
+  if (S.reg.zoomCaps) camZoom(Math.min(S.reg.zoomCaps.max, Math.max(S.reg.zoomCaps.min, kind === 'label' ? 2 : 1.5)));
+  render();
   if (kind !== 'scan') return;
   const cv = document.createElement('canvas'), ctx = cv.getContext('2d', { willReadFrequently: true });
   let busy = false, n = 0;
@@ -585,6 +620,7 @@ async function openCam(kind) {
 function stopCam() { clearInterval(camTimer); camTimer = null; if (camStream) camStream.getTracks().forEach((t) => t.stop()); camStream = null; if (S.reg.cam) { S.reg.cam = null; render(); } }
 async function snapLabel() {
   const v = document.getElementById('cam'); let blob = null;
+  toast('Focando…'); await camFocus(0.5, 0.5);
   try { if ('ImageCapture' in window && camStream) blob = await new ImageCapture(camStream.getVideoTracks()[0]).takePhoto(); } catch (e) {}
   if (!blob && v && v.videoWidth) { const cv = document.createElement('canvas'); cv.width = v.videoWidth; cv.height = v.videoHeight; cv.getContext('2d').drawImage(v, 0, 0); blob = await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.95)); }
   stopCam();
@@ -888,7 +924,7 @@ function vRegistrar() {
   if (r.mode === 'buscar') body = `<div class="col g10"><input class="search" id="q" placeholder="Alimento ou marca" value="${esc(r.q)}" autocomplete="off">
     ${r.results.length ? `<div class="card" style="padding:4px 16px">${r.results.map((f, i) => resRow(f, 'res', i)).join('')}</div>` : r.q ? '<span class="sm mut">Nada na TACO nem na base da família.</span>' : ''}
     ${r.q.length >= 3 ? `<span class="h3" style="margin-top:6px">Open Food Facts ${r.offLoading ? '<span class="spin" style="display:inline-block;width:14px;height:14px;vertical-align:middle"></span>' : ''}</span>${r.off.length ? `<div class="card" style="padding:4px 16px">${r.off.map((f, i) => resRow(f, 'off', i)).join('')}</div>` : r.offLoading ? '' : r.offErr ? '<span class="sm mut">O Open Food Facts não respondeu agora. Tente de novo em instantes.</span>' : '<span class="sm mut">Nenhum produto com tabela completa.</span>'}` : ''}</div>`;
-  if (r.mode === 'codigo') body = `<div class="col g10">${r.cam === 'scan' ? `<video id="cam" playsinline muted></video><span class="xs mut" style="text-align:center">Aponte para o código, a uns 15 cm, com boa luz.</span><button class="btn sec" data-act="camstop">Parar câmera</button>` : `<button class="btn" data-act="scan">Abrir câmera</button>`}
+  if (r.mode === 'codigo') body = `<div class="col g10">${r.cam === 'scan' ? `<div class="camwrap"><video id="cam" playsinline muted data-act="camtap"></video><span class="focusring" id="fring"></span></div>${S.reg.zoomCaps ? `<label class="row g8 xs mut" style="align-items:center">Zoom<input type="range" class="grow" data-act-input="zoom" min="${S.reg.zoomCaps.min}" max="${S.reg.zoomCaps.max}" step="${S.reg.zoomCaps.step}" value="${S.reg.zoom || 1}"></label>` : ''}<span class="xs mut" style="text-align:center">Aponte para o código, a uns 20 cm. Toque na imagem para focar.</span><button class="btn sec" data-act="camstop">Parar câmera</button>` : `<button class="btn" data-act="scan">Abrir câmera</button>`}
     <label class="btn sec" style="display:flex;align-items:center;justify-content:center;gap:8px">${I.code} Foto do código (galeria)<input type="file" accept="image/*" data-act-change="barphoto" style="display:none"></label>
     <div class="row g8"><input class="search" id="code" inputmode="numeric" placeholder="Ou digite o código de barras" value="${esc(r.manualCode)}"><button class="btn" data-act="codego" style="min-width:76px">Buscar</button></div>
     <span class="xs mut">Procura na base da família e no Open Food Facts. Se não achar, você fotografa a tabela nutricional e o produto fica salvo para todos.</span></div>`;
@@ -929,7 +965,8 @@ function vLabel() {
   const calc = (+L.per.c || 0) * 4 + (+L.per.p || 0) * 4 + (+L.per.f || 0) * 9;
   const okC = L.per.kcal && Math.abs(calc - L.per.kcal) / L.per.kcal <= 0.15;
   return `<div class="col g12">
-    ${S.reg.cam === 'label' ? `<video id="cam" playsinline muted></video><div class="row g10"><button class="btn sec grow" data-act="camstop">Cancelar</button><button class="btn pri grow" data-act="snap">Tirar foto</button></div>` : `<button class="btn" data-act="labelcam" style="display:flex;align-items:center;justify-content:center;gap:8px">${I.label} Fotografar tabela nutricional</button>`}
+    ${S.reg.cam === 'label' ? `<div class="camwrap"><video id="cam" playsinline muted data-act="camtap"></video><span class="focusring" id="fring"></span></div>${S.reg.zoomCaps ? `<label class="row g8 xs mut" style="align-items:center">Zoom<input type="range" class="grow" data-act-input="zoom" min="${S.reg.zoomCaps.min}" max="${S.reg.zoomCaps.max}" step="${S.reg.zoomCaps.step}" value="${S.reg.zoom || 1}"></label>` : ''}<span class="xs mut" style="text-align:center">Segure a uns 20–25 cm, com a tabela inteira na tela. Toque na imagem para focar.</span><div class="row g10"><button class="btn sec grow" data-act="camstop">Cancelar</button><button class="btn pri grow" data-act="snap">Tirar foto</button></div>` : `<button class="btn" data-act="labelcam" style="display:flex;align-items:center;justify-content:center;gap:8px">${I.label} Fotografar tabela nutricional</button>`}
+    <label class="btn sec" style="display:flex;align-items:center;justify-content:center">Usar o app de câmera do celular<input type="file" accept="image/*" capture="environment" data-act-change="ocr" style="display:none"></label>
     <label class="btn sec" style="display:flex;align-items:center;justify-content:center">Escolher foto da galeria<input type="file" accept="image/*" data-act-change="ocr" style="display:none"></label>
     <span class="xs mut" style="line-height:1.45">Dica: fotografe só a tabela, reta, sem reflexo, ocupando a tela toda.</span>
     ${L.status === 'reading' ? `<div class="row g10 sm mut"><span class="spin"></span>Lendo o rótulo… ${L.progress ? nf(L.progress * 100) + '%' : ''}</div>` : ''}
@@ -1039,6 +1076,11 @@ const A = {
   offadd: (el) => { const f = S.reg.off[+el.dataset.i]; addDraft(f, f.serving || 100, true); toast('Adicionado à lista. Ajuste as gramas.'); },
   scan: () => openCam('scan'),
   camstop: () => stopCam(),
+  camtap: (el, ev) => {
+    const r = el.getBoundingClientRect(), x = (ev.clientX - r.left) / r.width, y = (ev.clientY - r.top) / r.height;
+    const f = document.getElementById('fring'); if (f) { f.style.left = (ev.clientX - r.left) + 'px'; f.style.top = (ev.clientY - r.top) + 'px'; f.classList.remove('on'); void f.offsetWidth; f.classList.add('on'); }
+    camFocus(Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y)));
+  },
   labelcam: () => openCam('label'),
   snap: () => snapLabel(),
   dclear: () => { S.reg.draft = []; S.reg.transcript = ''; render(); },
@@ -1104,6 +1146,7 @@ document.addEventListener('input', (ev) => {
     else { S.reg.off = []; S.reg.offLoading = false; }
     return;
   }
+  if (el.dataset.actInput === 'zoom') { camZoom(parseFloat(el.value)); return; }
   if (el.id === 'txt') { S.reg.text = el.value; return; }
   if (el.id === 'code') { S.reg.manualCode = el.value; return; }
   if (el.dataset.dg) { const x = S.reg.draft.find((d) => d.id === el.dataset.dg); x.grams = Math.max(0, +el.value || 0); x.est = false; const k = $app.querySelector('[data-dk="' + x.id + '"]'); if (k && x.food) k.textContent = nf(x.food.per.kcal * x.grams / 100) + ' kcal'; return; }
