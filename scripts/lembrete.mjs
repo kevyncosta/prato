@@ -1,0 +1,37 @@
+// Envia o lembrete de pesagem para quem ativou e ainda não registrou o peso de hoje.
+// Roda no GitHub Actions (veja .github/workflows/lembrete.yml).
+import admin from 'firebase-admin';
+
+const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT || '{}');
+if (!sa.project_id) { console.log('Secret FIREBASE_SERVICE_ACCOUNT não configurado; nada a fazer.'); process.exit(0); }
+admin.initializeApp({ credential: admin.credential.cert(sa) });
+const db = admin.firestore();
+const APP_URL = process.env.APP_URL || 'https://kevyncosta.github.io/prato/';
+
+const hoje = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+
+const users = await db.collection('users').where('reminder', '==', true).get();
+let enviados = 0;
+for (const u of users.docs) {
+  const tokens = u.get('fcmTokens') || [];
+  if (!tokens.length) continue;
+  const pesado = await db.doc(`users/${u.id}/weights/${hoje}`).get();
+  if (pesado.exists) continue;
+  const nome = (u.get('name') || '').split(' ')[0];
+  const res = await admin.messaging().sendEachForMulticast({
+    tokens,
+    data: {
+      title: `Bom dia${nome ? ', ' + nome : ''}! Hora de se pesar`,
+      body: 'Em jejum, depois de ir ao banheiro. Toque para registrar.',
+      link: APP_URL + '#peso',
+      tag: 'peso-' + hoje
+    },
+    webpush: { headers: { Urgency: 'high', TTL: String(4 * 3600) } }
+  });
+  enviados += res.successCount;
+  const invalidos = res.responses
+    .map((r, i) => (!r.success && ['messaging/registration-token-not-registered', 'messaging/invalid-registration-token'].includes(r.error?.code) ? tokens[i] : null))
+    .filter(Boolean);
+  if (invalidos.length) await u.ref.update({ fcmTokens: admin.firestore.FieldValue.arrayRemove(...invalidos) });
+}
+console.log(`Data ${hoje}: ${enviados} notificações enviadas.`);
