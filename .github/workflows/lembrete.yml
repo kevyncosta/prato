@@ -1,0 +1,38 @@
+name: Lembrete das 6h
+
+on:
+  schedule:
+    # 09:00 UTC = 06:00 em Brasília. O GitHub pode atrasar alguns minutos.
+    - cron: '0 9 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  lembrete:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Enviar notificações
+        working-directory: scripts
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          APP_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+        run: |
+          npm install --no-audit --no-fund --silent
+          node lembrete.mjs
+      - name: Manter o agendamento ativo
+        # O GitHub desliga tarefas agendadas após 60 dias sem commits.
+        # Uma vez por mês este passo faz um commit vazio para evitar isso.
+        if: github.event_name == 'schedule'
+        run: |
+          if [ "$(date -u +%d)" = "01" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "Manter lembrete ativo"
+            git push
+          fi
