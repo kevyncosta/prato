@@ -51,7 +51,12 @@ const I = {
 
 /* ---------- alimentos (TACO + base da família) ---------- */
 const FOODS = self.TACO.map(([id, name, kcal, p, c, f]) => ({ key: 't' + id, name, per: { kcal, p, c, f }, src: 'TACO', n: norm(name) }));
+// A TACO não traz dados do leite de vaca líquido: média de rótulos brasileiros (por 100 ml)
+FOODS.push({ key: 'x1', name: 'Leite de vaca integral (média de rótulos)', per: { kcal: 59, p: 3.1, c: 4.6, f: 3.1 }, src: 'Média de rótulos', n: norm('leite de vaca integral media rotulos') });
+FOODS.push({ key: 'x2', name: 'Leite de vaca desnatado (média de rótulos)', per: { kcal: 33, p: 3.1, c: 4.7, f: 0.2 }, src: 'Média de rótulos', n: norm('leite de vaca desnatado media rotulos') });
 const BYKEY = Object.fromEntries(FOODS.map((f) => [f.key, f]));
+const SYN = { mussarela: 'mozarela', mucarela: 'mozarela', muzarela: 'mozarela', mozzarella: 'mozarela', aipim: 'mandioca', macaxeira: 'mandioca', file: 'file', bife: 'bife', cha: 'cha' };
+const GENERIC = ['salada', 'porcao', 'prato', 'pedaco', 'fatia', 'copo', 'xicara', 'pote', 'unidade'];
 // apelido -> [id TACO, gramas de 1 unidade]
 const ALIAS = {
   'arroz': [3], 'arroz branco': [3], 'arroz integral': [1], 'feijao': [561], 'feijao carioca': [561], 'feijao preto': [567],
@@ -66,9 +71,10 @@ const ALIAS = {
   'laranja': [214, 180], 'mamao': [226, 150], 'abacate': [163], 'salmao': [317], 'atum': [277], 'tapioca': [551], 'cuscuz': [533],
   'lentilha': [577], 'manteiga': [261, 5], 'mel': [507, 15], 'amendoim': [558], 'chocolate': [495], 'uva': [256], 'morango': [239],
   'melancia': [235], 'manga': [231, 200], 'abacaxi': [164], 'couve': [116], 'tofu': [584], 'lombo': [432], 'sardinha': [318],
-  'pepino': [142], 'abobrinha': [72], 'milho': [45], 'mortadela': [424, 15], 'creme de leite': [447, 15], 'leite condensado': [453, 20]
+  'pepino': [142], 'leite': ['x1', 200], 'leite integral': ['x1', 200], 'leite desnatado': ['x2', 200], 'queijo mussarela': [463, 20], 'queijo mozarela': [463, 20], 'abobrinha': [72], 'milho': [45], 'mortadela': [424, 15], 'creme de leite': [447, 15], 'leite condensado': [453, 20]
 };
 const ALIASN = Object.fromEntries(Object.entries(ALIAS).map(([k, v]) => [k.replace(/\b(de|do|da)\b/g, ' ').replace(/\s+/g, ' ').trim(), v]));
+const QUALS = new Set(['branco', 'branca', 'cozido', 'cozida', 'cozidos', 'grelhado', 'grelhada', 'assado', 'assada', 'cru', 'crua', 'frito', 'frita', 'refogado', 'refogada', 'temperado', 'temperada', 'caseiro', 'caseira', 'natural', 'fresco', 'fresca', 'normal', 'comum', 'pedaco', 'porcao', 'prato', 'salada', 'file']);
 const UNITS = [
   [/colher(?:es)? de cha/, 5], [/colher(?:es)?(?: de sopa)?/, 15], [/xicaras?/, 160], [/conchas?/, 140], [/escumadeiras?/, 90],
   [/copos?/, 200], [/fatias?/, 25], [/potes?/, 170], [/pedacos?/, 60], [/files?/, 120], [/punhados?/, 30], [/pratos?/, 30], [/unidades?|un\b/, 0]
@@ -77,36 +83,43 @@ const NUMW = { um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5, se
 
 function sharedFoods() { return S.shared; }
 function searchLocal(q, limit = 8) {
-  const nq = norm(q).replace(/\b(de|do|da|dos|das|com|sem|o|a)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  const nq = norm(q).replace(/\b(de|do|da|dos|das|com|sem|o|a|um|uma|e)\b/g, ' ').replace(/\s+/g, ' ').trim();
   if (!nq) return [];
-  const toks = nq.split(' ');
+  const sing = (t) => { t = SYN[t] || t; return (SYN[t.replace(/s$/, '')] || t).replace(/(oes|aes)$/, 'ao').replace(/eses$/, 'es').replace(/s$/, ''); };
+  let raw = nq.split(' ');
+  while (raw.length > 1 && GENERIC.includes(raw[0])) raw = raw.slice(1);
+  const toks = raw.map(sing), head = toks[0];
   const out = new Map();
-  const sing = (t) => t.replace(/(oes|aes)$/, 'ao').replace(/s$/, '');
-  for (const k of [nq, toks.map(sing).join(' ')]) {
-    const a = ALIASN[k]; if (a && BYKEY['t' + a[0]]) out.set('t' + a[0], { ...BYKEY['t' + a[0]], unit: a[1], score: 1000 });
+  for (let n = toks.length; n >= 1; n--) {
+    const a = ALIASN[raw.slice(0, n).join(' ')] || ALIASN[toks.slice(0, n).join(' ')];
+    const ak = a && (typeof a[0] === 'string' ? a[0] : 't' + a[0]);
+    if (ak && BYKEY[ak]) { out.set(ak, { ...BYKEY[ak], unit: a[1], score: n === toks.length ? 1000 : n * 10 + 6 }); break; }
   }
+  const wantRaw = toks.includes('cru') || toks.includes('crua');
+  let cands = [];
   for (const f of [...sharedFoods(), ...FOODS]) {
-    const words = f.n.split(/[ ,/]+/).filter(Boolean);
-    let sc = 0;
-    for (const t of toks) {
-      const t2 = sing(t);
-      if (words.some((w) => w === t || w === t2 || sing(w) === t2)) sc += 10;
-      else if (t2.length >= 3 && words.some((w) => w.startsWith(t2))) sc += 6;
-      else { sc = -1; break; }
-    }
-    if (sc < 0) continue;
-    if (words[0] && (words[0] === toks[0] || sing(words[0]) === sing(toks[0]))) sc += 5;
-    if (/cozid|grelhad|assad/.test(f.n)) sc += 3;
+    const words = f.n.split(/[ ,/]+/).filter(Boolean).map(sing);
+    let sc = 0, m = 0, headHit = false;
+    toks.forEach((t, i) => {
+      let hit = 0;
+      if (words.includes(t)) hit = 10; else if (t.length >= 3 && words.some((w) => w.startsWith(t) || (w.length >= 4 && t.startsWith(w)))) hit = 6;
+      if (hit) { sc += hit; m++; if (i === 0) headHit = true; }
+    });
+    if (!m) continue;
+    if (words[0] === head) sc += 5;
+    if (!wantRaw && /cozid|grelhad|assad/.test(f.n)) sc += 3;
     if (f.src !== 'TACO') sc += 4;
     sc -= f.n.length / 30;
-    if (!out.has(f.key) || out.get(f.key).score < sc) out.set(f.key, { ...f, score: sc });
+    cands.push({ f, sc, headHit, m });
   }
+  if (cands.some((c) => c.headHit)) cands = cands.filter((c) => c.headHit);
+  for (const { f, sc } of cands) if (!out.has(f.key) || out.get(f.key).score < sc) out.set(f.key, { ...f, score: sc });
   return [...out.values()].sort((a, b) => b.score - a.score).slice(0, limit);
 }
 function unitGrams(food) {
   if (food.unit) return food.unit;
   if (food.serving) return food.serving;
-  for (const v of Object.values(ALIAS)) if (v[1] && 't' + v[0] === food.key) return v[1];
+  for (const v of Object.values(ALIAS)) if (v[1] && (typeof v[0] === 'string' ? v[0] : 't' + v[0]) === food.key) return v[1];
   return 100;
 }
 // "160g de arroz, 200 de feijão e um filé de frango de uns 150 gramas"
@@ -134,8 +147,10 @@ function parseFoods(text) {
     if (!name) continue;
     let alts = searchLocal(name, 6);
     if (!alts.length) {
-      const toks = name.split(' ').filter((w) => w.length >= 4 && !['salada', 'porcao', 'pedaco', 'prato', 'file', 'filé'].includes(w)).sort((a, b) => b.length - a.length);
-      for (const w of toks) { alts = searchLocal(w, 6); if (alts.length) break; }
+      const toks = name.split(' ');
+      const core = toks.filter((w) => !QUALS.has(w));
+      if (core.length && core.length < toks.length) alts = searchLocal(core.join(' '), 6);
+      for (let n = core.length - 1; !alts.length && n >= 1; n--) alts = searchLocal(core.slice(0, n).join(' '), 6);
     }
     if (!alts.length) { res.push({ id: rid(), raw: name, alts: [], food: null, grams: grams || 100, est: grams == null, on: false }); continue; }
     const food = alts[0];
@@ -245,7 +260,7 @@ async function resolveAccess() {
 
 /* ---------- ações ---------- */
 function toast(msg) { S.toast = msg; render(); clearTimeout(toast.t); toast.t = setTimeout(() => { S.toast = ''; render(); }, 3200); }
-function go(view) { if (view === 'perfil') S.pdraft = null; S.view = view; S.sheet = null; render(); window.scrollTo(0, 0); }
+function go(view) { if (camStream) stopCam(); if (view === 'perfil') S.pdraft = null; S.view = view; S.sheet = null; render(); window.scrollTo(0, 0); }
 function openReg(meal, date) {
   S.reg = { ...S.reg, meal: meal || defaultMeal(), date: date || S.date, draft: [], transcript: '', text: '', q: '', results: [], off: [], label: null, saveCombo: false, comboName: '' };
   go('registrar');
@@ -383,42 +398,50 @@ const TESS_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract
 const TESS_SRI = 'sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F';
 function loadScript(src, integrity) { return new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; if (integrity) { s.integrity = integrity; s.crossOrigin = 'anonymous'; } s.onload = ok; s.onerror = no; document.head.appendChild(s); }); }
 function parseLabel(text) {
-  const lines = String(text).replace(/\r/g, '').split('\n').map((l) => norm(l).replace(/(?<=\d)o+/g, (m) => '0'.repeat(m.length)).replace(/o(?=[.,]\d)/g, '0')).filter(Boolean);
+  const clean = String(text).replace(/\r/g, '').replace(/\(\s*[a-z0-9]{0,5}\s*\)?/gi, ' ').replace(/[|\[\]{}“”"'‘’]/g, ' ');
+  const lines = clean.split('\n').map((l) => norm(l).replace(/(?<=\d)o+/g, (m) => '0'.repeat(m.length)).replace(/o(?=[.,]\d)/g, '0')).filter(Boolean);
   const all = lines.join(' ');
-  const has100 = /(^|\s)100\s?(g|ml)\b/.test(all);
   let portion = null;
-  const mp = all.match(/porcao[^0-9]{0,30}(\d+(?:[.,]\d+)?)\s?(g|ml)/);
+  const mp = all.match(/porcao[^0-9]{0,30}(\d+(?:[.,]\d+)?)\s?(g|ml|q|9)\b/);
   if (mp) portion = parseFloat(mp[1].replace(',', '.'));
+  const has100txt = /(^|\s)100\s?(g|ml|9|q)\b|(^|\s)1009(\s|$)/.test(all);
   const numsOf = (l) => { const out = []; const re = /(\d+(?:[.,]\d+)?)\s*(%|mg|kj|g|kcal)?/g; let m; while ((m = re.exec(l))) { if (m[2] === '%' || m[2] === 'mg' || m[2] === 'kj') continue; out.push(parseFloat(m[1].replace(',', '.'))); } return out; };
+  const KW = { kcal: /energ|kcal/, c: /carbo|cabo/, p: /prote/, f: /gord|lipid/ };
   const rows = {
-    kcal: lines.find((l) => /energ|kcal/.test(l) && !/dieta|2\.?000/.test(l)),
-    c: lines.find((l) => /carbo/.test(l)),
-    p: lines.find((l) => /prote/.test(l)),
-    f: lines.find((l) => /gord|lipid/.test(l) && !/satur|trans|mono|poli/.test(l))
+    kcal: lines.find((l) => KW.kcal.test(l) && !/dieta|2\.?000/.test(l)),
+    c: lines.find((l) => KW.c.test(l)),
+    p: lines.find((l) => KW.p.test(l)),
+    f: lines.find((l) => KW.f.test(l) && !/satur|trans|mono|poli/.test(l))
   };
-  const per = {};
+  const f = portion ? portion / 100 : null, near = (x, y) => Math.abs(x - y) <= Math.max(0.6, y * 0.2);
+  const ns = {}; let ratioHits = 0;
   for (const [k, l] of Object.entries(rows)) {
     if (!l) continue;
-    const ns = numsOf(l.replace(/^[^0-9]*/, ''));
-    if (!ns.length) continue;
-    let v = ns[0];
-    if (has100) {
-      if (portion && ns.length >= 2) {
-        const [a, b] = ns, f = portion / 100, near = (x, y) => Math.abs(x - y) <= Math.max(0.6, y * 0.2);
-        if (!near(b, a * f)) {
-          if (near(a, b * f)) v = b;
-          else if (near(b, a / 10 * f)) v = a / 10;
-          else if (b > 0) v = Math.round(b / f * 10) / 10;
-        }
-      }
-    } else if (portion) v = Math.round(ns[0] / portion * 1000) / 10;
-    per[k] = v;
+    const n = numsOf(l.slice(l.search(KW[k])).replace(/^[^0-9]*/, ''));
+    if (n.length) { ns[k] = n; if (f && n.length >= 2 && near(n[1], n[0] * f)) ratioHits++; }
   }
-  if (per.kcal > 900) delete per.kcal;
-  for (const k of ['p', 'c', 'f']) if (per[k] > 100) delete per[k];
-  return { portion, per: { kcal: per.kcal ?? null, p: per.p ?? null, c: per.c ?? null, f: per.f ?? null }, basis: has100 ? '100 g' : portion ? 'porção' : '?' };
+  const has100 = has100txt || ratioHits >= 2;
+  const per = {}, conf = {};
+  for (const [k, n] of Object.entries(ns)) {
+    let v = n[0], c = 1;
+    if (has100 && f && n.length >= 2) {
+      const [a, b] = n;
+      if (near(b, a * f)) c = 3;
+      else if (near(a, b * f)) { v = b; c = 2; }
+      else if (near(b, a / 10 * f)) { v = a / 10; c = 2; }
+      else if (b > 0) { v = Math.round(b / f * 10) / 10; c = 1; }
+      else c = 0;
+    } else if (!has100 && f) { v = Math.round(n[0] / f * 10) / 10; c = 1; }
+    if ((k === 'kcal' && v > 900) || (k !== 'kcal' && v > 100)) continue;
+    per[k] = v; conf[k] = c;
+  }
+  return { portion, per: { kcal: per.kcal ?? null, p: per.p ?? null, c: per.c ?? null, f: per.f ?? null }, conf, basis: has100 ? '100 g' : portion ? 'porção' : '?' };
 }
-function mergeLabel(a, b) { const per = { ...a.per }; for (const k in b.per) if (per[k] == null && b.per[k] != null) per[k] = b.per[k]; return { portion: a.portion ?? b.portion, per, basis: a.basis !== '?' ? a.basis : b.basis }; }
+function mergeLabel(a, b) {
+  const per = { ...a.per }, conf = { ...(a.conf || {}) };
+  for (const k in b.per) if (b.per[k] != null && (per[k] == null || (b.conf?.[k] ?? 0) > (conf[k] ?? 0))) { per[k] = b.per[k]; conf[k] = b.conf?.[k] ?? 0; }
+  return { portion: a.portion ?? b.portion, per, conf, basis: a.basis !== '?' ? a.basis : b.basis };
+}
 async function fileToCanvas(file, maxSide, minSide) {
   const bmp = await createImageBitmap(file);
   let s = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
@@ -428,14 +451,34 @@ async function fileToCanvas(file, maxSide, minSide) {
   return cv;
 }
 function enhance(cv) {
-  const ctx = cv.getContext('2d', { willReadFrequently: true }); const img = ctx.getImageData(0, 0, cv.width, cv.height), d = img.data;
-  const hist = new Uint32Array(256);
-  for (let i = 0; i < d.length; i += 4) { const g = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) | 0; d[i] = g; hist[g]++; }
-  const tot = d.length / 4; let acc = 0, lo = 0, hi = 255;
-  for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc > tot * 0.02) { lo = i; break; } }
-  acc = 0; for (let i = 255; i >= 0; i--) { acc += hist[i]; if (acc > tot * 0.02) { hi = i; break; } }
-  const k = 255 / Math.max(1, hi - lo);
-  for (let i = 0; i < d.length; i += 4) { const g = Math.max(0, Math.min(255, (d[i] - lo) * k)); d[i] = d[i + 1] = d[i + 2] = g; }
+  const W = cv.width, H = cv.height, N = W * H, ctx = cv.getContext('2d', { willReadFrequently: true });
+  const img = ctx.getImageData(0, 0, W, H), d = img.data, g = new Float32Array(N), hist = new Uint32Array(256);
+  for (let i = 0, j = 0; j < N; i += 4, j++) { const v = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) | 0; g[j] = v; hist[v]++; }
+  let acc = 0, lo = 0, hi = 255;
+  for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc > N * 0.01) { lo = i; break; } }
+  acc = 0; for (let i = 255; i >= 0; i--) { acc += hist[i]; if (acc > N * 0.01) { hi = i; break; } }
+  const kk = 255 / Math.max(1, hi - lo);
+  for (let j = 0; j < N; j++) g[j] = Math.max(0, Math.min(255, (g[j] - lo) * kk));
+  // média local (imagem integral) para separar tinta do fundo
+  const IW = W + 1, ii = new Float64Array(IW * (H + 1)), r = Math.max(15, (W / 40) | 0);
+  for (let y = 0; y < H; y++) { let row = 0; for (let x = 0; x < W; x++) { row += g[y * W + x]; ii[(y + 1) * IW + x + 1] = ii[y * IW + x + 1] + row; } }
+  const mean = new Float32Array(N), ink = new Uint8Array(N);
+  for (let y = 0; y < H; y++) {
+    const y0 = Math.max(0, y - r), y1 = Math.min(H, y + r + 1);
+    for (let x = 0; x < W; x++) {
+      const x0 = Math.max(0, x - r), x1 = Math.min(W, x + r + 1), j = y * W + x;
+      mean[j] = (ii[y1 * IW + x1] - ii[y0 * IW + x1] - ii[y1 * IW + x0] + ii[y0 * IW + x0]) / ((y1 - y0) * (x1 - x0));
+      ink[j] = g[j] < mean[j] * 0.85 ? 1 : 0;
+    }
+  }
+  // apaga as linhas da tabela (traços longos horizontais e verticais)
+  const mask = new Uint8Array(N), minH = (W * 0.06) | 0, minV = (H * 0.03) | 0;
+  for (let y = 0; y < H; y++) { let run = 0; for (let x = 0; x <= W; x++) { if (x < W && ink[y * W + x]) run++; else { if (run >= minH) for (let t = x - run; t < x; t++) mask[y * W + t] = 1; run = 0; } } }
+  for (let x = 0; x < W; x++) { let run = 0; for (let y = 0; y <= H; y++) { if (y < H && ink[y * W + x]) run++; else { if (run >= minV) for (let t = y - run; t < y; t++) mask[t * W + x] = 1; run = 0; } } }
+  const m2 = new Uint8Array(N), R = 3;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (mask[y * W + x]) for (let t = Math.max(0, x - R); t <= Math.min(W - 1, x + R); t++) m2[y * W + t] = 1;
+  for (let x = 0; x < W; x++) for (let y = 0; y < H; y++) if (m2[y * W + x]) for (let t = Math.max(0, y - R); t <= Math.min(H - 1, y + R); t++) mask[t * W + x] = 1;
+  for (let i = 0, j = 0; j < N; i += 4, j++) { const v = mask[j] || g[j] > mean[j] * 0.92 ? 255 : g[j]; d[i] = d[i + 1] = d[i + 2] = v; }
   ctx.putImageData(img, 0, 0); return cv;
 }
 let ocrWorker = null;
@@ -447,20 +490,23 @@ async function getOcr() {
 async function readLabel(file) {
   const L = S.reg.label; L.status = 'reading'; L.progress = 0; render();
   try {
-    const cv = enhance(await fileToCanvas(file, 2400, 1800));
+    const orig = await fileToCanvas(file, 2400, 1800);
+    L.via = 'OCR';
+    const cv = enhance(orig);
     const w = await getOcr();
     let best = null; const texts = [];
-    for (const psm of ['6', '4', '11']) {
+    for (const psm of ['4', '6', '11']) {
       await w.setParameters({ tessedit_pageseg_mode: psm, preserve_interword_spaces: '1' });
       const res = await w.recognize(cv);
       texts.push(res.data.text);
       const r = parseLabel(res.data.text);
       best = best ? mergeLabel(best, r) : r;
-      if (['kcal', 'p', 'c', 'f'].every((k) => best.per[k] != null) && best.portion) break;
+      if (['kcal', 'p', 'c', 'f'].every((k) => best.per[k] != null && (best.conf[k] ?? 0) >= 2) && best.portion) break;
     }
     if (best.portion) L.portion = best.portion;
     L.basis = best.basis; L.raw = texts.join('\n----\n');
     for (const k of ['kcal', 'p', 'c', 'f']) if (best.per[k] != null && isFinite(best.per[k])) L.per[k] = best.per[k];
+    L.kcalCalc = false;
     if (best.per.kcal == null && ['p', 'c', 'f'].every((k) => best.per[k] != null)) { L.per.kcal = Math.round(best.per.c * 4 + best.per.p * 4 + best.per.f * 9); L.kcalCalc = true; }
     L.got = ['kcal', 'p', 'c', 'f'].filter((k) => L.per[k] !== '' && L.per[k] != null).length;
     L.status = 'read';
@@ -502,29 +548,48 @@ async function detectCode(cv) {
   return null;
 }
 let camStream = null, camTimer = null;
-async function startScan() {
-  try {
-    camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
-    const track = camStream.getVideoTracks()[0];
-    try { const caps = track.getCapabilities ? track.getCapabilities() : {}; if (caps.focusMode && caps.focusMode.includes('continuous')) await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {}
-    S.reg.scanning = true; render();
-    if (!nativeOk) getZx().catch(() => {});
-    const v = document.getElementById('cam'); v.srcObject = camStream; await v.play();
-    const cv = document.createElement('canvas'), ctx = cv.getContext('2d', { willReadFrequently: true });
-    let busy = false, n = 0;
-    camTimer = setInterval(async () => {
-      if (busy || !v.videoWidth) return; busy = true; n++;
-      const W = v.videoWidth, H = v.videoHeight;
-      const cr = n % 2 ? [0, 0, W, H] : [W * 0.1, H * 0.3, W * 0.8, H * 0.4];
-      const sc = Math.min(1, 1280 / cr[2]); cv.width = Math.round(cr[2] * sc); cv.height = Math.round(cr[3] * sc);
-      ctx.drawImage(v, cr[0], cr[1], cr[2], cr[3], 0, 0, cv.width, cv.height);
-      const code = await detectCode(cv);
-      busy = false;
-      if (code && camStream) { if (navigator.vibrate) navigator.vibrate(80); stopScan(); lookupCode(code); }
-    }, 250);
-  } catch (e) { toast('Não consegui abrir a câmera. Use "Fotografar o código".'); stopScan(); }
+async function getRearStream(hi) {
+  const base = { width: { ideal: hi ? 3840 : 1920 }, height: { ideal: hi ? 2160 : 1080 } };
+  let st;
+  try { st = await navigator.mediaDevices.getUserMedia({ video: { ...base, facingMode: { exact: 'environment' } } }); }
+  catch (e) { st = await navigator.mediaDevices.getUserMedia({ video: { ...base, facingMode: 'environment' } }); }
+  let t = st.getVideoTracks()[0], set = t.getSettings ? t.getSettings() : {};
+  if (set.facingMode === 'user' || /front|frontal|user|selfie/i.test(t.label)) {
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+    const back = devs.find((d) => /back|rear|tras|environment/i.test(d.label)) || devs[devs.length - 1];
+    if (back && back.deviceId && back.deviceId !== set.deviceId) { st.getTracks().forEach((x) => x.stop()); st = await navigator.mediaDevices.getUserMedia({ video: { ...base, deviceId: { exact: back.deviceId } } }); t = st.getVideoTracks()[0]; }
+  }
+  try { const caps = t.getCapabilities ? t.getCapabilities() : {}; if (caps.focusMode && caps.focusMode.includes('continuous')) await t.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {}
+  return st;
 }
-function stopScan() { clearInterval(camTimer); if (camStream) camStream.getTracks().forEach((t) => t.stop()); camStream = null; S.reg.scanning = false; render(); }
+async function openCam(kind) {
+  stopCam();
+  try { camStream = await getRearStream(kind === 'label'); } catch (e) { toast('Não consegui abrir a câmera. Libere a câmera para o site nas configurações do Chrome.'); return; }
+  S.reg.cam = kind; render();
+  if (kind === 'scan' && !nativeOk) getZx().catch(() => {});
+  const v = document.getElementById('cam'); v.srcObject = camStream; await v.play().catch(() => {});
+  if (kind !== 'scan') return;
+  const cv = document.createElement('canvas'), ctx = cv.getContext('2d', { willReadFrequently: true });
+  let busy = false, n = 0;
+  camTimer = setInterval(async () => {
+    if (busy || !v.videoWidth) return; busy = true; n++;
+    const W = v.videoWidth, H = v.videoHeight;
+    const cr = n % 2 ? [0, 0, W, H] : [W * 0.1, H * 0.3, W * 0.8, H * 0.4];
+    const sc = Math.min(1, 1280 / cr[2]); cv.width = Math.round(cr[2] * sc); cv.height = Math.round(cr[3] * sc);
+    ctx.drawImage(v, cr[0], cr[1], cr[2], cr[3], 0, 0, cv.width, cv.height);
+    const code = await detectCode(cv);
+    busy = false;
+    if (code && camStream) { if (navigator.vibrate) navigator.vibrate(80); stopCam(); lookupCode(code); }
+  }, 250);
+}
+function stopCam() { clearInterval(camTimer); camTimer = null; if (camStream) camStream.getTracks().forEach((t) => t.stop()); camStream = null; if (S.reg.cam) { S.reg.cam = null; render(); } }
+async function snapLabel() {
+  const v = document.getElementById('cam'); let blob = null;
+  try { if ('ImageCapture' in window && camStream) blob = await new ImageCapture(camStream.getVideoTracks()[0]).takePhoto(); } catch (e) {}
+  if (!blob && v && v.videoWidth) { const cv = document.createElement('canvas'); cv.width = v.videoWidth; cv.height = v.videoHeight; cv.getContext('2d').drawImage(v, 0, 0); blob = await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.95)); }
+  stopCam();
+  if (blob) readLabel(blob); else toast('Não consegui tirar a foto.');
+}
 async function scanPhoto(file) {
   toast('Lendo o código…');
   try {
@@ -568,16 +633,12 @@ function toggleVoice() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { toast('Reconhecimento de voz indisponível. Use o Chrome no Android.'); return; }
   if (rec) { rec.stop(); return; }
-  rec = new SR(); rec.lang = 'pt-BR'; rec.interimResults = true; rec.continuous = true;
-  let finalText = '';
-  rec.onresult = (ev) => {
-    let interim = '';
-    for (let i = ev.resultIndex; i < ev.results.length; i++) { const r = ev.results[i]; if (r.isFinal) finalText += r[0].transcript + ' '; else interim += r[0].transcript; }
-    S.reg.transcript = (finalText + interim).trim(); render();
-  };
-  rec.onerror = (e) => { toast('Erro no microfone: ' + e.error); };
-  rec.onend = () => { rec = null; if (S.reg.transcript) { S.reg.draft.push(...parseFoods(S.reg.transcript)); } render(); };
-  rec.start(); S.reg.transcript = ''; render();
+  rec = new SR(); rec.lang = 'pt-BR'; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
+  let text = '', done = false;
+  rec.onresult = (ev) => { text = Array.from(ev.results).map((r) => r[0].transcript).join(' ').replace(/\s+/g, ' ').trim(); S.reg.transcript = text; render(); };
+  rec.onerror = (e) => { if (e.error !== 'no-speech' && e.error !== 'aborted') toast('Erro no microfone: ' + e.error); };
+  rec.onend = () => { rec = null; if (!done && text) { done = true; const items = parseFoods(text); if (!items.length) toast('Não entendi nenhum alimento. Tente de novo.'); S.reg.draft.push(...items); } render(); };
+  S.reg.transcript = ''; rec.start(); render();
 }
 
 /* ---------- renderização ---------- */
@@ -827,8 +888,8 @@ function vRegistrar() {
   if (r.mode === 'buscar') body = `<div class="col g10"><input class="search" id="q" placeholder="Alimento ou marca" value="${esc(r.q)}" autocomplete="off">
     ${r.results.length ? `<div class="card" style="padding:4px 16px">${r.results.map((f, i) => resRow(f, 'res', i)).join('')}</div>` : r.q ? '<span class="sm mut">Nada na TACO nem na base da família.</span>' : ''}
     ${r.q.length >= 3 ? `<span class="h3" style="margin-top:6px">Open Food Facts ${r.offLoading ? '<span class="spin" style="display:inline-block;width:14px;height:14px;vertical-align:middle"></span>' : ''}</span>${r.off.length ? `<div class="card" style="padding:4px 16px">${r.off.map((f, i) => resRow(f, 'off', i)).join('')}</div>` : r.offLoading ? '' : r.offErr ? '<span class="sm mut">O Open Food Facts não respondeu agora. Tente de novo em instantes.</span>' : '<span class="sm mut">Nenhum produto com tabela completa.</span>'}` : ''}</div>`;
-  if (r.mode === 'codigo') body = `<div class="col g10">${r.scanning ? `<video id="cam" playsinline muted></video><span class="xs mut" style="text-align:center">Aponte para o código, a uns 15 cm, com boa luz.</span><button class="btn sec" data-act="scanstop">Parar câmera</button>` : `<button class="btn" data-act="scan">Abrir câmera</button>`}
-    <label class="btn sec" style="display:flex;align-items:center;justify-content:center;gap:8px">${I.code} Fotografar o código<input type="file" accept="image/*" capture="environment" data-act-change="barphoto" style="display:none"></label>
+  if (r.mode === 'codigo') body = `<div class="col g10">${r.cam === 'scan' ? `<video id="cam" playsinline muted></video><span class="xs mut" style="text-align:center">Aponte para o código, a uns 15 cm, com boa luz.</span><button class="btn sec" data-act="camstop">Parar câmera</button>` : `<button class="btn" data-act="scan">Abrir câmera</button>`}
+    <label class="btn sec" style="display:flex;align-items:center;justify-content:center;gap:8px">${I.code} Foto do código (galeria)<input type="file" accept="image/*" data-act-change="barphoto" style="display:none"></label>
     <div class="row g8"><input class="search" id="code" inputmode="numeric" placeholder="Ou digite o código de barras" value="${esc(r.manualCode)}"><button class="btn" data-act="codego" style="min-width:76px">Buscar</button></div>
     <span class="xs mut">Procura na base da família e no Open Food Facts. Se não achar, você fotografa a tabela nutricional e o produto fica salvo para todos.</span></div>`;
   if (r.mode === 'rotulo') body = vLabel();
@@ -844,7 +905,7 @@ function vRegistrar() {
     <div class="tabs5">${tab('voz', I.mic, 'Voz')}${tab('texto', I.text, 'Texto')}${tab('buscar', I.search, 'Buscar')}${tab('codigo', I.code, 'Código')}${tab('rotulo', I.label, 'Rótulo')}</div>
     ${S.combos.length ? `<div class="col g8"><span class="h3">Combinações salvas</span><div class="row g8" style="overflow-x:auto;padding-bottom:4px">${S.combos.map((c) => `<button class="card col g4" style="border:0;padding:10px 14px;flex-shrink:0;text-align:left;border-radius:14px" data-act="combo" data-id="${c.id}"><span class="b sm">${esc(c.name)}</span><span class="xs mut">${c.items.length} itens · ${nf(sumE(c.items).kcal)} kcal</span></button>`).join('')}</div></div>` : ''}
     ${body}
-    ${draft.length ? `<div class="row between" style="margin-top:4px"><span class="h2">Confira a lista</span><span class="sm mut b">${sel.length} ${sel.length === 1 ? 'item' : 'itens'}</span></div>
+    ${draft.length ? `<div class="row between" style="margin-top:4px"><span class="h2">Confira a lista</span><span class="row g8"><span class="sm mut b">${sel.length} ${sel.length === 1 ? 'item' : 'itens'}</span><button class="btn ghost" data-act="dclear" style="min-height:32px;padding:4px 6px">Limpar</button></span></div>
     <div class="card" style="padding:4px 16px">${draft.map((x) => draftRow(x)).join('')}</div>
     <div class="card col g8" style="background:var(--ink);color:#fff"><div class="row between"><span class="sm" style="color:#C9CDD2">Total</span><span style="font-size:22px;font-weight:800">${nf(tot.kcal)} kcal</span></div><span class="sm" style="color:#C9CDD2">${nf(tot.p)} P · ${nf(tot.c)} C · ${nf(tot.f)} G</span><span class="sm b" style="color:#7FD6A3">Depois disso: ${T.kcal - after.kcal - tot.kcal >= 0 ? 'restam ' + nf(T.kcal - after.kcal - tot.kcal) + ' kcal' : 'passa ' + nf(after.kcal + tot.kcal - T.kcal) + ' kcal'} · proteína ${nf(after.p + tot.p)}/${nf(T.prot)} g</span></div>
     <div class="card row between g12"><span class="col g4 grow"><span class="b sm">Salvar como combinação</span>${r.saveCombo ? `<input class="search" style="padding:9px 10px;font-size:14px" data-rf="comboName" placeholder="Nome, ex.: Meu café de sempre" value="${esc(r.comboName)}">` : '<span class="xs mut">Para registrar tudo com um toque depois</span>'}</span><button class="toggle ${r.saveCombo ? 'on' : ''}" data-act="savecombo" aria-label="Salvar como combinação" aria-pressed="${r.saveCombo}"><i></i></button></div>
@@ -868,11 +929,11 @@ function vLabel() {
   const calc = (+L.per.c || 0) * 4 + (+L.per.p || 0) * 4 + (+L.per.f || 0) * 9;
   const okC = L.per.kcal && Math.abs(calc - L.per.kcal) / L.per.kcal <= 0.15;
   return `<div class="col g12">
-    <label class="btn" style="display:flex;align-items:center;justify-content:center;gap:8px">${I.label} Fotografar tabela nutricional<input type="file" accept="image/*" capture="environment" data-act-change="ocr" style="display:none"></label>
+    ${S.reg.cam === 'label' ? `<video id="cam" playsinline muted></video><div class="row g10"><button class="btn sec grow" data-act="camstop">Cancelar</button><button class="btn pri grow" data-act="snap">Tirar foto</button></div>` : `<button class="btn" data-act="labelcam" style="display:flex;align-items:center;justify-content:center;gap:8px">${I.label} Fotografar tabela nutricional</button>`}
     <label class="btn sec" style="display:flex;align-items:center;justify-content:center">Escolher foto da galeria<input type="file" accept="image/*" data-act-change="ocr" style="display:none"></label>
     <span class="xs mut" style="line-height:1.45">Dica: fotografe só a tabela, reta, sem reflexo, ocupando a tela toda.</span>
     ${L.status === 'reading' ? `<div class="row g10 sm mut"><span class="spin"></span>Lendo o rótulo… ${L.progress ? nf(L.progress * 100) + '%' : ''}</div>` : ''}
-    ${L.status === 'read' ? alertHtml([L.got === 4 ? 'a-b' : 'a-w', L.got === 4 ? 'Rótulo lido' : 'Li ' + L.got + ' de 4 valores', (L.got === 4 ? 'Valores convertidos para 100 g (base: ' + esc(L.basis) + '). ' : 'Complete os campos vazios olhando a embalagem. ') + (L.kcalCalc ? 'As calorias foram calculadas pelos macros. ' : '') + 'Confira antes de salvar.']) : ''}
+    ${L.status === 'read' ? alertHtml([L.got === 4 && !L.kcalCalc ? 'a-b' : 'a-w', L.got === 4 ? 'Rótulo lido' : 'Li ' + L.got + ' de 4 valores', (L.got === 4 ? 'Valores por 100 g (base: ' + esc(L.basis) + '). ' : 'Complete os campos vazios olhando a embalagem. ') + (L.kcalCalc ? 'As calorias NÃO foram lidas: o número abaixo é só uma estimativa pelos macros. ' : '') + 'Confira cada número com a embalagem antes de salvar.']) : ''}
     ${L.raw ? `<details class="xs mut"><summary>Ver texto que o app leu</summary><pre style="white-space:pre-wrap;font-size:11px">${esc(L.raw)}</pre></details>` : ''}
     <div class="card col g10">
       <label class="field"><span>Produto</span><input data-lf="name" value="${esc(L.name)}" placeholder="Ex.: Granola tradicional"></label>
@@ -886,7 +947,7 @@ function vLabel() {
         <label class="field"><span>Gorduras totais / 100 g</span><input type="number" inputmode="decimal" data-lp="f" value="${v('f')}"></label>
         <label class="field"><span>Quanto comeu (g)</span><input type="number" inputmode="decimal" data-lf="eat" value="${esc(L.eat || L.portion || '')}"></label>
       </div>
-      ${L.per.kcal ? alertHtml(okC ? ['a-g', 'Conferência automática', 'Carboidrato×4 + proteína×4 + gordura×9 = ' + nf(calc) + ' kcal, bate com os ' + nf(L.per.kcal) + ' kcal do rótulo.'] : ['a-w', 'Os números não batem', 'Os macros somam ' + nf(calc) + ' kcal, mas o rótulo diz ' + nf(L.per.kcal) + ' kcal. Confira se algum valor foi lido errado.']) : ''}
+      ${L.per.kcal && !L.kcalCalc ? alertHtml(okC ? ['a-g', 'Conferência automática', 'Carboidrato×4 + proteína×4 + gordura×9 = ' + nf(calc) + ' kcal, bate com os ' + nf(L.per.kcal) + ' kcal do rótulo.'] : ['a-w', 'Os números não batem', 'Os macros somam ' + nf(calc) + ' kcal, mas o rótulo diz ' + nf(L.per.kcal) + ' kcal. Confira se algum valor foi lido errado.']) : ''}
       <button class="btn pri" data-act="labelsave">Salvar na base da família e adicionar</button>
     </div></div>`;
 }
@@ -943,7 +1004,7 @@ function render() {
   }
   if (S.toast) html += `<div class="toast" role="status">${esc(S.toast)}</div>`;
   const cam = document.getElementById('cam');
-  if (cam && S.reg.scanning && S.view === 'registrar' && S.reg.mode === 'codigo') {
+  if (cam && S.reg.cam && S.view === 'registrar') {
     // mantém o vídeo vivo: só re-renderiza o resto
     const holder = cam.parentNode; const tmp = document.createElement('div'); tmp.innerHTML = html;
     const nv = tmp.querySelector('#cam'); if (nv) nv.replaceWith(cam);
@@ -971,13 +1032,16 @@ const A = {
   weight: (el) => { const d = el.dataset.d || today(); S.sheet = { type: 'weight', date: d, kg: S.weights[d] ?? curWeight() }; render(); },
   wsave: async () => { const kg = parseFloat(String(document.getElementById('wkg').value).replace(',', '.')); const d = document.getElementById('wdate').value || today(); if (!(kg > 20 && kg < 400)) { toast('Peso inválido.'); return; } S.sheet = null; render(); await saveWeight(d, Math.round(kg * 10) / 10); toast('Peso registrado.'); render(); },
   wdel: async () => { const d = S.sheet.date; delete S.weights[d]; S.sheet = null; render(); await deleteDoc(uref('weights', d)); },
-  mode: (el) => { if (S.reg.scanning) stopScan(); S.reg.mode = el.dataset.m; render(); if (S.reg.mode === 'buscar') setTimeout(() => document.getElementById('q')?.focus(), 50); },
+  mode: (el) => { if (S.reg.cam) stopCam(); S.reg.mode = el.dataset.m; render(); if (S.reg.mode === 'buscar') setTimeout(() => document.getElementById('q')?.focus(), 50); },
   voice: () => toggleVoice(),
   parse: () => { const t = document.getElementById('txt').value; S.reg.text = t; const r = parseFoods(t); if (!r.length) toast('Não entendi nenhum alimento.'); S.reg.draft.push(...r); render(); },
   resadd: (el) => { const f = S.reg.results[+el.dataset.i]; addDraft(f, unitGrams(f), true); toast('Adicionado à lista. Ajuste as gramas.'); },
   offadd: (el) => { const f = S.reg.off[+el.dataset.i]; addDraft(f, f.serving || 100, true); toast('Adicionado à lista. Ajuste as gramas.'); },
-  scan: () => startScan(),
-  scanstop: () => stopScan(),
+  scan: () => openCam('scan'),
+  camstop: () => stopCam(),
+  labelcam: () => openCam('label'),
+  snap: () => snapLabel(),
+  dclear: () => { S.reg.draft = []; S.reg.transcript = ''; render(); },
   codego: () => lookupCode(document.getElementById('code').value),
   don: (el) => { const x = S.reg.draft.find((d) => d.id === el.dataset.id); x.on = !x.on; render(); },
   drm: (el) => { S.reg.draft = S.reg.draft.filter((d) => d.id !== el.dataset.id); render(); },
