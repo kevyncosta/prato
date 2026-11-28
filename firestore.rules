@@ -1,0 +1,46 @@
+rules_version = '2';
+// Regras do Prato. Cole no Firebase Console › Firestore › Regras.
+// - O primeiro a entrar vira administrador.
+// - Os demais só entram com convite válido e depois da aprovação do administrador.
+// - Cada pessoa só lê e escreve os próprios dados; a base de alimentos é compartilhada.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null; }
+    function cfg() { return /databases/$(db)/documents/config/app; }
+    function isAdmin() { return signedIn() && exists(cfg()) && get(cfg()).data.adminUid == request.auth.uid; }
+    function memberDoc() { return /databases/$(db)/documents/members/$(request.auth.uid); }
+    function approved() { return isAdmin() || (signedIn() && exists(memberDoc()) && get(memberDoc()).data.status == 'approved'); }
+    function inviteOk(code) {
+      return code is string && exists(/databases/$(db)/documents/invites/$(code))
+        && get(/databases/$(db)/documents/invites/$(code)).data.expiresAt > request.time;
+    }
+
+    match /config/app {
+      allow read: if signedIn();
+      allow create: if signedIn() && !exists(cfg()) && request.resource.data.adminUid == request.auth.uid;
+    }
+
+    match /invites/{code} {
+      allow get: if signedIn();
+      allow list, create, delete: if isAdmin();
+    }
+
+    match /members/{uid} {
+      allow get: if signedIn() && (uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if signedIn() && uid == request.auth.uid && (
+        (isAdmin() && request.resource.data.status == 'approved') ||
+        (request.resource.data.status == 'pending' && inviteOk(request.resource.data.inviteCode))
+      );
+      allow update, delete: if isAdmin();
+    }
+
+    match /users/{uid}/{rest=**} {
+      allow read, write: if approved() && uid == request.auth.uid;
+    }
+
+    match /foods/{id} {
+      allow read, create, update: if approved();
+    }
+  }
+}
