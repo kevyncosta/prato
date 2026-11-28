@@ -354,7 +354,14 @@ function offMap(p) {
   return { key: 'o' + p.code, name: (name || 'Produto ' + p.code) + (brand ? ' · ' + brand : ''), rawName: name, brand, qty: p.quantity || '',
     per: complete ? { kcal: Math.round(per.kcal), p: r1(per.p), c: r1(per.c), f: r1(per.f) } : per, complete, src: 'Open Food Facts', serving: sq, barcode: p.code };
 }
+const offCache = new Map();
 async function offProduct(code) {
+  if (offCache.has(code)) return offCache.get(code);
+  const p = await offProductFetch(code);
+  offCache.set(code, p); return p;
+}
+async function pool(items, n, fn) { const out = new Array(items.length); let i = 0; await Promise.all(Array.from({ length: n }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k]); } })); return out; }
+async function offProductFetch(code) {
   const r = await fetch('https://world.openfoodfacts.org/api/v2/product/' + encodeURIComponent(code) + '.json?fields=' + OFF_FIELDS);
   if (r.status === 404) return null;
   if (!r.ok) throw new Error('off ' + r.status);
@@ -362,12 +369,12 @@ async function offProduct(code) {
   return j.status === 1 && j.product ? offMap({ ...j.product, code }) : null;
 }
 async function offSearch(q) {
-  const r = await fetch('https://search.openfoodfacts.org/search?page_size=40&langs=pt&fields=code&q=' + encodeURIComponent(q));
+  const r = await fetch('https://search.openfoodfacts.org/search?page_size=24&langs=pt&fields=code&q=' + encodeURIComponent(q.replace(/[":]/g, ' ') + ' states_tags:"en:nutrition-facts-completed"'));
   if (!r.ok) throw new Error('search ' + r.status);
   const j = await r.json();
   const br = (c) => (/^(789|790)/.test(c) ? 0 : 1);
-  const codes = [...new Set((j.hits || []).map((h) => String(h.code || '')).filter((c) => /^\d{8,14}$/.test(c)))].sort((x, y) => br(x) - br(y)).slice(0, 14);
-  const res = await Promise.all(codes.map((c) => offProduct(c).catch(() => null)));
+  const codes = [...new Set((j.hits || []).map((h) => String(h.code || '')).filter((c) => /^\d{8,14}$/.test(c)))].sort((x, y) => br(x) - br(y)).slice(0, 8);
+  const res = await pool(codes, 2, (c) => offProduct(c).catch(() => null));
   return res.filter((x) => x && x.complete && x.rawName);
 }
 
@@ -1029,7 +1036,7 @@ document.addEventListener('input', (ev) => {
   if (el.id === 'q') {
     S.reg.q = el.value; S.reg.offErr = false; S.reg.results = searchLocal(el.value, 10); render();
     clearTimeout(qTimer);
-    if (el.value.trim().length >= 3) { S.reg.offLoading = true; qTimer = setTimeout(async () => { const q = S.reg.q; try { const r = await offSearch(q); if (q === S.reg.q) S.reg.off = r; } catch (e) { S.reg.off = []; S.reg.offErr = true; } S.reg.offLoading = false; render(); }, 700); }
+    if (el.value.trim().length >= 3) { S.reg.offLoading = true; qTimer = setTimeout(async () => { const q = S.reg.q; try { const r = await offSearch(q); if (q === S.reg.q) S.reg.off = r; } catch (e) { S.reg.off = []; S.reg.offErr = true; } S.reg.offLoading = false; render(); }, 900); }
     else { S.reg.off = []; S.reg.offLoading = false; }
     return;
   }
