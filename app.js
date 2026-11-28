@@ -338,79 +338,217 @@ async function enableReminder() {
 }
 
 /* ---------- Open Food Facts ---------- */
+const OFF_FIELDS = 'code,product_name,product_name_pt,brands,quantity,nutriments,serving_quantity';
+function offMap(p) {
+  if (!p) return null;
+  const n = p.nutriments || {};
+  const name = String(p.product_name_pt || p.product_name || '').trim();
+  const brand = String(p.brands || '').split(',')[0].trim();
+  const sq = +p.serving_quantity || null;
+  const v100 = (k) => { const a = n[k + '_100g']; if (a != null && a !== '') return +a; const s = n[k + '_serving']; return sq && s != null && s !== '' ? +s * 100 / sq : null; };
+  let kcal = v100('energy-kcal');
+  if (kcal == null) { const kj = v100('energy-kj') ?? v100('energy'); if (kj != null) kcal = kj / 4.184; }
+  const per = { kcal, p: v100('proteins'), c: v100('carbohydrates'), f: v100('fat') };
+  const complete = ['kcal', 'p', 'c', 'f'].every((k) => per[k] != null && isFinite(per[k]));
+  const r1 = (x) => Math.round(x * 10) / 10;
+  return { key: 'o' + p.code, name: (name || 'Produto ' + p.code) + (brand ? ' · ' + brand : ''), rawName: name, brand, qty: p.quantity || '',
+    per: complete ? { kcal: Math.round(per.kcal), p: r1(per.p), c: r1(per.c), f: r1(per.f) } : per, complete, src: 'Open Food Facts', serving: sq, barcode: p.code };
+}
 async function offProduct(code) {
-  const r = await fetch('https://world.openfoodfacts.org/api/v2/product/' + encodeURIComponent(code) + '.json?fields=product_name,product_name_pt,brands,nutriments,serving_quantity');
+  const r = await fetch('https://world.openfoodfacts.org/api/v2/product/' + encodeURIComponent(code) + '.json?fields=' + OFF_FIELDS);
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error('off ' + r.status);
   const j = await r.json();
-  if (j.status !== 1 || !j.product) return null;
-  const n = j.product.nutriments || {};
-  const kcal = n['energy-kcal_100g'] ?? (n['energy_100g'] ? n['energy_100g'] / 4.184 : null);
-  const name = j.product.product_name_pt || j.product.product_name || 'Produto ' + code;
-  if (kcal == null || n.proteins_100g == null || n.carbohydrates_100g == null || n.fat_100g == null) return { incomplete: true, name, brand: j.product.brands || '' };
-  return { key: 'o' + code, name: name + (j.product.brands ? ' · ' + j.product.brands.split(',')[0] : ''), per: { kcal: Math.round(kcal), p: +n.proteins_100g, c: +n.carbohydrates_100g, f: +n.fat_100g }, src: 'Open Food Facts', serving: +j.product.serving_quantity || null, barcode: code };
+  return j.status === 1 && j.product ? offMap({ ...j.product, code }) : null;
 }
 async function offSearch(q) {
-  const u = 'https://world.openfoodfacts.org/cgi/search.pl?search_simple=1&json=1&page_size=12&countries_tags_en=brazil&fields=code,product_name,product_name_pt,brands,nutriments,serving_quantity&search_terms=' + encodeURIComponent(q);
-  const j = await (await fetch(u)).json();
-  return (j.products || []).map((p) => {
-    const n = p.nutriments || {}; const kcal = n['energy-kcal_100g'];
-    if (kcal == null || n.proteins_100g == null || n.carbohydrates_100g == null || n.fat_100g == null) return null;
-    const name = (p.product_name_pt || p.product_name || '').trim(); if (!name) return null;
-    return { key: 'o' + p.code, name: name + (p.brands ? ' · ' + p.brands.split(',')[0] : ''), per: { kcal: Math.round(kcal), p: +n.proteins_100g, c: +n.carbohydrates_100g, f: +n.fat_100g }, src: 'Open Food Facts', serving: +p.serving_quantity || null, barcode: p.code };
-  }).filter(Boolean);
+  const r = await fetch('https://search.openfoodfacts.org/search?page_size=40&langs=pt&fields=code&q=' + encodeURIComponent(q));
+  if (!r.ok) throw new Error('search ' + r.status);
+  const j = await r.json();
+  const br = (c) => (/^(789|790)/.test(c) ? 0 : 1);
+  const codes = [...new Set((j.hits || []).map((h) => String(h.code || '')).filter((c) => /^\d{8,14}$/.test(c)))].sort((x, y) => br(x) - br(y)).slice(0, 14);
+  const res = await Promise.all(codes.map((c) => offProduct(c).catch(() => null)));
+  return res.filter((x) => x && x.complete && x.rawName);
 }
 
 /* ---------- leitura de rótulo (OCR) ---------- */
+const TESS_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+const TESS_SRI = 'sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F';
 function loadScript(src, integrity) { return new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; if (integrity) { s.integrity = integrity; s.crossOrigin = 'anonymous'; } s.onload = ok; s.onerror = no; document.head.appendChild(s); }); }
 function parseLabel(text) {
-  const t = text.replace(/\r/g, '');
-  const lines = t.split('\n').map((l) => l.trim()).filter(Boolean);
-  const nums = (l) => [...l.replace(/(\d)\.(\d{3})\b/g, '$1$2').matchAll(/(\d+(?:[.,]\d+)?)\s*(%?)/g)].filter((m) => !m[2]).map((m) => parseFloat(m[1].replace(',', '.')));
-  const lower = norm(t);
-  const has100 = /100\s*(g|ml)/.test(lower);
+  const lines = String(text).replace(/\r/g, '').split('\n').map((l) => norm(l).replace(/(?<=\d)o+/g, (m) => '0'.repeat(m.length)).replace(/o(?=[.,]\d)/g, '0')).filter(Boolean);
+  const all = lines.join(' ');
+  const has100 = /(^|\s)100\s?(g|ml)\b/.test(all);
   let portion = null;
-  const mp = lower.match(/porcao[^0-9]{0,25}(\d+(?:[.,]\d+)?)\s*(g|ml)/);
+  const mp = all.match(/porcao[^0-9]{0,30}(\d+(?:[.,]\d+)?)\s?(g|ml)/);
   if (mp) portion = parseFloat(mp[1].replace(',', '.'));
-  const find = (re) => { const l = lines.find((x) => re.test(norm(x))); if (!l) return null; const ns = nums(norm(l).replace(/^[^0-9]*/, '')); return ns.length ? ns : null; };
-  const kc = find(/valor energ|energia|kcal/);
-  const ca = find(/carboidrat/);
-  const pr = find(/proteina/);
-  const go = find(/gorduras? tota|gordura total|lipid/);
-  const pick = (arr) => {
-    if (!arr) return null;
-    if (has100) return arr[0];
-    if (portion) return Math.round(arr[0] / portion * 1000) / 10;
-    return arr[0];
+  const numsOf = (l) => { const out = []; const re = /(\d+(?:[.,]\d+)?)\s*(%|mg|kj|g|kcal)?/g; let m; while ((m = re.exec(l))) { if (m[2] === '%' || m[2] === 'mg' || m[2] === 'kj') continue; out.push(parseFloat(m[1].replace(',', '.'))); } return out; };
+  const rows = {
+    kcal: lines.find((l) => /energ|kcal/.test(l) && !/dieta|2\.?000/.test(l)),
+    c: lines.find((l) => /carbo/.test(l)),
+    p: lines.find((l) => /prote/.test(l)),
+    f: lines.find((l) => /gord|lipid/.test(l) && !/satur|trans|mono|poli/.test(l))
   };
-  let kcal = kc ? kc.filter((x) => x > 4) : null; // ignora %VD pequenos
-  return { portion, per: { kcal: pick(kcal && kcal.length ? kcal : kc), c: pick(ca), p: pick(pr), f: pick(go) }, basis: has100 ? '100 g' : portion ? 'porção' : '?' };
+  const per = {};
+  for (const [k, l] of Object.entries(rows)) {
+    if (!l) continue;
+    const ns = numsOf(l.replace(/^[^0-9]*/, ''));
+    if (!ns.length) continue;
+    let v = ns[0];
+    if (has100) {
+      if (portion && ns.length >= 2) {
+        const [a, b] = ns, f = portion / 100, near = (x, y) => Math.abs(x - y) <= Math.max(0.6, y * 0.2);
+        if (!near(b, a * f)) {
+          if (near(a, b * f)) v = b;
+          else if (near(b, a / 10 * f)) v = a / 10;
+          else if (b > 0) v = Math.round(b / f * 10) / 10;
+        }
+      }
+    } else if (portion) v = Math.round(ns[0] / portion * 1000) / 10;
+    per[k] = v;
+  }
+  if (per.kcal > 900) delete per.kcal;
+  for (const k of ['p', 'c', 'f']) if (per[k] > 100) delete per[k];
+  return { portion, per: { kcal: per.kcal ?? null, p: per.p ?? null, c: per.c ?? null, f: per.f ?? null }, basis: has100 ? '100 g' : portion ? 'porção' : '?' };
+}
+function mergeLabel(a, b) { const per = { ...a.per }; for (const k in b.per) if (per[k] == null && b.per[k] != null) per[k] = b.per[k]; return { portion: a.portion ?? b.portion, per, basis: a.basis !== '?' ? a.basis : b.basis }; }
+async function fileToCanvas(file, maxSide, minSide) {
+  const bmp = await createImageBitmap(file);
+  let s = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+  if (minSide && Math.max(bmp.width, bmp.height) * s < minSide) s = Math.min(2.5, minSide / Math.max(bmp.width, bmp.height));
+  const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * s); cv.height = Math.round(bmp.height * s);
+  cv.getContext('2d', { willReadFrequently: true }).drawImage(bmp, 0, 0, cv.width, cv.height);
+  return cv;
+}
+function enhance(cv) {
+  const ctx = cv.getContext('2d', { willReadFrequently: true }); const img = ctx.getImageData(0, 0, cv.width, cv.height), d = img.data;
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < d.length; i += 4) { const g = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) | 0; d[i] = g; hist[g]++; }
+  const tot = d.length / 4; let acc = 0, lo = 0, hi = 255;
+  for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc > tot * 0.02) { lo = i; break; } }
+  acc = 0; for (let i = 255; i >= 0; i--) { acc += hist[i]; if (acc > tot * 0.02) { hi = i; break; } }
+  const k = 255 / Math.max(1, hi - lo);
+  for (let i = 0; i < d.length; i += 4) { const g = Math.max(0, Math.min(255, (d[i] - lo) * k)); d[i] = d[i + 1] = d[i + 2] = g; }
+  ctx.putImageData(img, 0, 0); return cv;
+}
+let ocrWorker = null;
+async function getOcr() {
+  if (!window.Tesseract) await loadScript(TESS_URL, TESS_SRI);
+  if (!ocrWorker) ocrWorker = await Tesseract.createWorker('por', 1, { logger: (m) => { if (m.status === 'recognizing text' && S.reg.label && S.reg.label.status === 'reading') { S.reg.label.progress = m.progress; render(); } } });
+  return ocrWorker;
+}
+async function readLabel(file) {
+  const L = S.reg.label; L.status = 'reading'; L.progress = 0; render();
+  try {
+    const cv = enhance(await fileToCanvas(file, 2400, 1800));
+    const w = await getOcr();
+    let best = null; const texts = [];
+    for (const psm of ['6', '4', '11']) {
+      await w.setParameters({ tessedit_pageseg_mode: psm, preserve_interword_spaces: '1' });
+      const res = await w.recognize(cv);
+      texts.push(res.data.text);
+      const r = parseLabel(res.data.text);
+      best = best ? mergeLabel(best, r) : r;
+      if (['kcal', 'p', 'c', 'f'].every((k) => best.per[k] != null) && best.portion) break;
+    }
+    if (best.portion) L.portion = best.portion;
+    L.basis = best.basis; L.raw = texts.join('\n----\n');
+    for (const k of ['kcal', 'p', 'c', 'f']) if (best.per[k] != null && isFinite(best.per[k])) L.per[k] = best.per[k];
+    if (best.per.kcal == null && ['p', 'c', 'f'].every((k) => best.per[k] != null)) { L.per.kcal = Math.round(best.per.c * 4 + best.per.p * 4 + best.per.f * 9); L.kcalCalc = true; }
+    L.got = ['kcal', 'p', 'c', 'f'].filter((k) => L.per[k] !== '' && L.per[k] != null).length;
+    L.status = 'read';
+  } catch (e) { console.error(e); L.status = 'idle'; toast('Não consegui ler a foto. Preencha os valores à mão.'); }
+  render();
 }
 
 /* ---------- câmera / código de barras ---------- */
+const ZX_URL = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
+const ZX_SRI = 'sha384-BzBxP10ZE72aitqj5UMmUsbKFliP/DZqA8Wq+BNNhlIJDGoEd1tpkMYXOg9+n6sB';
+function eanOk(c) {
+  if (!/^(\d{8}|\d{12,14})$/.test(c)) return false;
+  const d = c.split('').map(Number), chk = d.pop(); let s = 0;
+  d.reverse().forEach((x, i) => { s += x * (i % 2 === 0 ? 3 : 1); });
+  return (10 - (s % 10)) % 10 === chk;
+}
+let zx = null, nativeDet = null, nativeOk = 'BarcodeDetector' in window;
+async function getZx() {
+  if (zx) return zx;
+  if (!window.ZXing) await loadScript(ZX_URL, ZX_SRI);
+  const Z = window.ZXing, hints = new Map();
+  hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.UPC_E]);
+  hints.set(Z.DecodeHintType.TRY_HARDER, true);
+  const rd = new Z.MultiFormatReader(); rd.setHints(hints);
+  zx = { Z, rd }; return zx;
+}
+async function detectCode(cv) {
+  if (nativeOk) {
+    try {
+      nativeDet = nativeDet || new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] });
+      const r = await nativeDet.detect(cv); const c = r.map((x) => x.rawValue).find(eanOk); if (c) return c;
+    } catch (e) { nativeOk = false; }
+  }
+  try {
+    const { Z, rd } = await getZx();
+    const bmp = new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(cv)));
+    const c = rd.decodeWithState(bmp).getText(); if (eanOk(c)) return c;
+  } catch (e) {}
+  return null;
+}
 let camStream = null, camTimer = null;
 async function startScan() {
-  if (!('BarcodeDetector' in window)) { toast('Este celular não lê código pela câmera. Digite o número abaixo.'); return; }
   try {
-    camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    const track = camStream.getVideoTracks()[0];
+    try { const caps = track.getCapabilities ? track.getCapabilities() : {}; if (caps.focusMode && caps.focusMode.includes('continuous')) await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {}
     S.reg.scanning = true; render();
+    if (!nativeOk) getZx().catch(() => {});
     const v = document.getElementById('cam'); v.srcObject = camStream; await v.play();
-    const det = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] });
+    const cv = document.createElement('canvas'), ctx = cv.getContext('2d', { willReadFrequently: true });
+    let busy = false, n = 0;
     camTimer = setInterval(async () => {
-      try { const r = await det.detect(v); if (r.length) { const code = r[0].rawValue; stopScan(); lookupCode(code); } } catch (e) {}
-    }, 350);
-  } catch (e) { toast('Não consegui abrir a câmera.'); stopScan(); }
+      if (busy || !v.videoWidth) return; busy = true; n++;
+      const W = v.videoWidth, H = v.videoHeight;
+      const cr = n % 2 ? [0, 0, W, H] : [W * 0.1, H * 0.3, W * 0.8, H * 0.4];
+      const sc = Math.min(1, 1280 / cr[2]); cv.width = Math.round(cr[2] * sc); cv.height = Math.round(cr[3] * sc);
+      ctx.drawImage(v, cr[0], cr[1], cr[2], cr[3], 0, 0, cv.width, cv.height);
+      const code = await detectCode(cv);
+      busy = false;
+      if (code && camStream) { if (navigator.vibrate) navigator.vibrate(80); stopScan(); lookupCode(code); }
+    }, 250);
+  } catch (e) { toast('Não consegui abrir a câmera. Use "Fotografar o código".'); stopScan(); }
 }
 function stopScan() { clearInterval(camTimer); if (camStream) camStream.getTracks().forEach((t) => t.stop()); camStream = null; S.reg.scanning = false; render(); }
+async function scanPhoto(file) {
+  toast('Lendo o código…');
+  try {
+    const bmp = await createImageBitmap(file);
+    for (const maxSide of [1600, 1000, 2400]) {
+      for (const rot of [0, 90]) {
+        const s = Math.min(1, maxSide / Math.max(bmp.width, bmp.height)), w = Math.round(bmp.width * s), h = Math.round(bmp.height * s);
+        const cv = document.createElement('canvas'); cv.width = rot ? h : w; cv.height = rot ? w : h;
+        const ctx = cv.getContext('2d', { willReadFrequently: true });
+        if (rot) { ctx.translate(cv.width / 2, cv.height / 2); ctx.rotate(Math.PI / 2); ctx.drawImage(bmp, -w / 2, -h / 2, w, h); } else ctx.drawImage(bmp, 0, 0, w, h);
+        const code = await detectCode(cv);
+        if (code) { lookupCode(code); return; }
+      }
+    }
+  } catch (e) { console.error(e); }
+  toast('Não achei o código na foto. Chegue mais perto, deixe o código reto e bem iluminado, ou digite os números.');
+}
 async function lookupCode(code) {
   code = String(code).replace(/\D/g, ''); if (!code) return;
-  toast('Procurando ' + code + '…');
-  const local = S.shared.find((f) => f.barcode === code);
+  S.reg.manualCode = code; toast('Procurando ' + code + '…');
+  const vars = [code]; if (code.length === 12) vars.push('0' + code); if (code.length === 13 && code[0] === '0') vars.push(code.slice(1));
+  const local = S.shared.find((f) => vars.includes(f.barcode));
   if (local) { addDraft(local, local.serving || 100); toast('Encontrado na base da família.'); return; }
-  try {
-    const p = await offProduct(code);
-    if (p && !p.incomplete) { addDraft(p, p.serving || 100); toast('Encontrado no Open Food Facts. Confira os valores.'); return; }
-    S.reg.mode = 'rotulo'; S.reg.label = { barcode: code, name: p?.name || '', brand: p?.brand || '', portion: '', per: { kcal: '', p: '', c: '', f: '' }, status: 'idle' };
-    toast(p ? 'Produto sem tabela completa. Fotografe o rótulo.' : 'Produto não encontrado. Fotografe a tabela nutricional.'); render();
-  } catch (e) { toast('Sem internet para buscar o código.'); }
+  let p = null;
+  try { for (const c of vars) { p = await offProduct(c); if (p) break; } } catch (e) { toast('O Open Food Facts não respondeu. Tente de novo em instantes ou fotografe a tabela.'); return; }
+  if (p && p.complete) { addDraft(p, p.serving || 100); toast('Encontrado no Open Food Facts. Confira as gramas.'); return; }
+  const per = p ? p.per : {}, val = (x, r) => (x != null && isFinite(x) ? (r ? Math.round(x) : Math.round(x * 10) / 10) : '');
+  S.reg.mode = 'rotulo';
+  S.reg.label = { barcode: code, name: p?.rawName || '', brand: p?.brand || '', portion: p?.serving || '', per: { kcal: val(per.kcal, true), p: val(per.p), c: val(per.c), f: val(per.f) }, status: 'idle', eat: '' };
+  toast(p ? 'Achei o produto, mas a tabela está incompleta. Fotografe a tabela nutricional.' : 'Esse código não está nas bases públicas. Fotografe a tabela nutricional; ele fica salvo para a família.');
+  render();
 }
 function addDraft(food, grams, est = false) {
   S.reg.draft.push({ id: rid(), raw: food.name, alts: [food], food, grams: Math.round(grams), est, on: true });
@@ -681,10 +819,11 @@ function vRegistrar() {
   if (r.mode === 'texto') body = `<div class="col g10"><textarea id="txt" placeholder="160g de arroz, 200g de feijão, 1 ovo cozido">${esc(r.text)}</textarea><button class="btn" data-act="parse">Interpretar</button><span class="xs mut">Itens sem quantidade usam a porção padrão e ficam marcados para conferir.</span></div>`;
   if (r.mode === 'buscar') body = `<div class="col g10"><input class="search" id="q" placeholder="Alimento ou marca" value="${esc(r.q)}" autocomplete="off">
     ${r.results.length ? `<div class="card" style="padding:4px 16px">${r.results.map((f, i) => resRow(f, 'res', i)).join('')}</div>` : r.q ? '<span class="sm mut">Nada na TACO nem na base da família.</span>' : ''}
-    ${r.q.length >= 3 ? `<span class="h3" style="margin-top:6px">Open Food Facts ${r.offLoading ? '<span class="spin" style="display:inline-block;width:14px;height:14px;vertical-align:middle"></span>' : ''}</span>${r.off.length ? `<div class="card" style="padding:4px 16px">${r.off.map((f, i) => resRow(f, 'off', i)).join('')}</div>` : r.offLoading ? '' : '<span class="sm mut">Nenhum produto com tabela completa.</span>'}` : ''}</div>`;
-  if (r.mode === 'codigo') body = `<div class="col g10">${r.scanning ? `<video id="cam" playsinline muted></video><button class="btn sec" data-act="scanstop">Parar câmera</button>` : `<button class="btn" data-act="scan">Abrir câmera</button>`}
+    ${r.q.length >= 3 ? `<span class="h3" style="margin-top:6px">Open Food Facts ${r.offLoading ? '<span class="spin" style="display:inline-block;width:14px;height:14px;vertical-align:middle"></span>' : ''}</span>${r.off.length ? `<div class="card" style="padding:4px 16px">${r.off.map((f, i) => resRow(f, 'off', i)).join('')}</div>` : r.offLoading ? '' : r.offErr ? '<span class="sm mut">O Open Food Facts não respondeu agora. Tente de novo em instantes.</span>' : '<span class="sm mut">Nenhum produto com tabela completa.</span>'}` : ''}</div>`;
+  if (r.mode === 'codigo') body = `<div class="col g10">${r.scanning ? `<video id="cam" playsinline muted></video><span class="xs mut" style="text-align:center">Aponte para o código, a uns 15 cm, com boa luz.</span><button class="btn sec" data-act="scanstop">Parar câmera</button>` : `<button class="btn" data-act="scan">Abrir câmera</button>`}
+    <label class="btn sec" style="display:flex;align-items:center;justify-content:center;gap:8px">${I.code} Fotografar o código<input type="file" accept="image/*" capture="environment" data-act-change="barphoto" style="display:none"></label>
     <div class="row g8"><input class="search" id="code" inputmode="numeric" placeholder="Ou digite o código de barras" value="${esc(r.manualCode)}"><button class="btn" data-act="codego" style="min-width:76px">Buscar</button></div>
-    <span class="xs mut">Procura primeiro na base da família, depois no Open Food Facts. Se não achar, você fotografa a tabela nutricional.</span></div>`;
+    <span class="xs mut">Procura na base da família e no Open Food Facts. Se não achar, você fotografa a tabela nutricional e o produto fica salvo para todos.</span></div>`;
   if (r.mode === 'rotulo') body = vLabel();
   const draft = r.draft;
   const sel = draft.filter((x) => x.on && x.food);
@@ -723,8 +862,11 @@ function vLabel() {
   const okC = L.per.kcal && Math.abs(calc - L.per.kcal) / L.per.kcal <= 0.15;
   return `<div class="col g12">
     <label class="btn" style="display:flex;align-items:center;justify-content:center;gap:8px">${I.label} Fotografar tabela nutricional<input type="file" accept="image/*" capture="environment" data-act-change="ocr" style="display:none"></label>
+    <label class="btn sec" style="display:flex;align-items:center;justify-content:center">Escolher foto da galeria<input type="file" accept="image/*" data-act-change="ocr" style="display:none"></label>
+    <span class="xs mut" style="line-height:1.45">Dica: fotografe só a tabela, reta, sem reflexo, ocupando a tela toda.</span>
     ${L.status === 'reading' ? `<div class="row g10 sm mut"><span class="spin"></span>Lendo o rótulo… ${L.progress ? nf(L.progress * 100) + '%' : ''}</div>` : ''}
-    ${L.status === 'read' ? alertHtml(['a-b', 'Rótulo lido', 'Valores convertidos para 100 g (base detectada: ' + esc(L.basis) + '). Confira com a embalagem antes de salvar.']) : ''}
+    ${L.status === 'read' ? alertHtml([L.got === 4 ? 'a-b' : 'a-w', L.got === 4 ? 'Rótulo lido' : 'Li ' + L.got + ' de 4 valores', (L.got === 4 ? 'Valores convertidos para 100 g (base: ' + esc(L.basis) + '). ' : 'Complete os campos vazios olhando a embalagem. ') + (L.kcalCalc ? 'As calorias foram calculadas pelos macros. ' : '') + 'Confira antes de salvar.']) : ''}
+    ${L.raw ? `<details class="xs mut"><summary>Ver texto que o app leu</summary><pre style="white-space:pre-wrap;font-size:11px">${esc(L.raw)}</pre></details>` : ''}
     <div class="card col g10">
       <label class="field"><span>Produto</span><input data-lf="name" value="${esc(L.name)}" placeholder="Ex.: Granola tradicional"></label>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
@@ -885,9 +1027,9 @@ let qTimer = null;
 document.addEventListener('input', (ev) => {
   const el = ev.target;
   if (el.id === 'q') {
-    S.reg.q = el.value; S.reg.results = searchLocal(el.value, 10); render();
+    S.reg.q = el.value; S.reg.offErr = false; S.reg.results = searchLocal(el.value, 10); render();
     clearTimeout(qTimer);
-    if (el.value.trim().length >= 3) { S.reg.offLoading = true; qTimer = setTimeout(async () => { const q = S.reg.q; try { const r = await offSearch(q); if (q === S.reg.q) S.reg.off = r; } catch (e) { S.reg.off = []; } S.reg.offLoading = false; render(); }, 700); }
+    if (el.value.trim().length >= 3) { S.reg.offLoading = true; qTimer = setTimeout(async () => { const q = S.reg.q; try { const r = await offSearch(q); if (q === S.reg.q) S.reg.off = r; } catch (e) { S.reg.off = []; S.reg.offErr = true; } S.reg.offLoading = false; render(); }, 700); }
     else { S.reg.off = []; S.reg.offLoading = false; }
     return;
   }
@@ -905,18 +1047,8 @@ document.addEventListener('change', async (ev) => {
   if (el.dataset.dalt) { const x = S.reg.draft.find((d) => d.id === el.dataset.dalt); x.food = x.alts[+el.value]; render(); return; }
   if (el.dataset.rf === 'meal') { S.reg.meal = el.value; return; }
   if (el.dataset.rf === 'date') { S.reg.date = el.value || today(); await ensureDay(S.reg.date); render(); return; }
-  if (el.dataset.actChange === 'ocr' && el.files[0]) {
-    const L = S.reg.label; L.status = 'reading'; L.progress = 0; render();
-    try {
-      if (!window.Tesseract) await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js', 'sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F');
-      const res = await Tesseract.recognize(el.files[0], 'por', { logger: (m) => { if (m.status === 'recognizing text') { L.progress = m.progress; render(); } } });
-      const r = parseLabel(res.data.text);
-      L.portion = r.portion ?? L.portion; L.basis = r.basis;
-      for (const k of ['kcal', 'p', 'c', 'f']) if (r.per[k] != null && !isNaN(r.per[k])) L.per[k] = r.per[k];
-      L.status = 'read';
-    } catch (e) { console.error(e); L.status = 'idle'; toast('Não consegui ler a foto. Preencha os valores à mão.'); }
-    render();
-  }
+  if (el.dataset.actChange === 'ocr' && el.files[0]) { const f = el.files[0]; el.value = ''; readLabel(f); return; }
+  if (el.dataset.actChange === 'barphoto' && el.files[0]) { const f = el.files[0]; el.value = ''; scanPhoto(f); return; }
 });
 
 /* ---------- início ---------- */
