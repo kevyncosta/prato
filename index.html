@@ -55,7 +55,7 @@ nav.tab{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px so
 nav.tab>div{max-width:480px}
 nav.tab button{border:0;background:transparent;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;font-weight:600;color:var(--mut);min-height:44px}
 nav.tab button.on{color:var(--gd);font-weight:700}
-nav.tab .plus{justify-self:center;width:56px;height:56px;border-radius:50%;background:var(--g);color:#fff;margin-top:-26px;box-shadow:0 6px 16px rgba(31,157,85,.35)}
+nav.tab .plus{justify-self:center;justify-content:center;padding:0;width:56px;height:56px;border-radius:50%;background:var(--g);color:#fff;margin-top:-26px;box-shadow:0 6px 16px rgba(31,157,85,.35)}
 .sheetbg{position:fixed;inset:0;background:rgba(20,22,26,.45);z-index:20;display:flex;align-items:flex-end;justify-content:center}
 .sheet{background:var(--bg);width:100%;max-width:480px;border-radius:24px 24px 0 0;padding:20px 20px calc(24px + env(safe-area-inset-bottom));max-height:90vh;overflow:auto}
 .toggle{width:50px;height:30px;border-radius:99px;background:#CDD1CB;border:0;padding:3px;display:flex;flex-shrink:0}
@@ -255,9 +255,11 @@ function targets(p = S.profile) {
   const tdee = bmr * (ACT[p.activity]?.f || 1.55);
   const delta = p.goal === 'perder' ? -p.rate * KCAL_PER_KG / 7 : p.goal === 'ganhar' ? p.rate * KCAL_PER_KG / 7 : 0;
   const adj = p.adjust || 0;
-  const kcal = Math.round((tdee + delta + adj) / 10) * 10;
+  const manual = p.kcalMode === 'manual' && +p.manualKcal > 0;
+  const auto = Math.round((tdee + delta + adj) / 10) * 10;
+  const kcal = manual ? Math.round(+p.manualKcal) : auto;
   const prot = Math.round(2 * w), fat = Math.round(w), carb = Math.max(0, Math.round((kcal - prot * 4 - fat * 9) / 4));
-  return { w, bmr, tdee, delta, adj, kcal, prot, fat, carb };
+  return { w, bmr, tdee, delta, adj, kcal, auto, manual, prot, fat, carb };
 }
 const eTot = (e) => ({ kcal: e.per.kcal * e.grams / 100, p: e.per.p * e.grams / 100, c: e.per.c * e.grams / 100, f: e.per.f * e.grams / 100 });
 function sumE(list) { return list.reduce((a, e) => { const t = eTot(e); a.kcal += t.kcal; a.p += t.p; a.c += t.c; a.f += t.f; return a; }, { kcal: 0, p: 0, c: 0, f: 0 }); }
@@ -377,8 +379,29 @@ function trend() {
   else status = change < -0.25 ? 'perdendo' : change > 0.25 ? 'ganhando' : 'ok';
   return { cur, last: a, prev: b, change, status, week: last, enough: a.n >= 4 && b.n >= 4 };
 }
+function suggestion() {
+  const p = S.profile; if (!p) return null;
+  const t = trend(); if (!t || !t.enough) return null;
+  let d = 0;
+  if (p.goal === 'perder') d = t.status === 'devagar' ? -100 : t.status === 'rapido' ? 100 : 0;
+  else if (p.goal === 'ganhar') d = t.status === 'devagar' ? 100 : t.status === 'rapido' ? -100 : 0;
+  else d = t.status === 'perdendo' ? 100 : t.status === 'ganhando' ? -100 : 0;
+  return d ? { d, week: t.week, t } : null;
+}
+function pendingSuggestion() {
+  const p = S.profile, s = suggestion();
+  if (!s || p.lastAdjustWeek === s.week || p.dismissWeek === s.week) return null;
+  if (p.kcalMode !== 'manual' && p.autoAdjust) return null;
+  return s;
+}
+async function applySuggestion() {
+  const p = S.profile, s = suggestion(); if (!s) return;
+  if (p.kcalMode === 'manual') await saveProfile({ manualKcal: Math.round(+p.manualKcal + s.d), lastAdjustWeek: s.week });
+  else await saveProfile({ adjust: Math.max(-600, Math.min(600, (p.adjust || 0) + s.d)), lastAdjustWeek: s.week });
+  toast('Meta ajustada em ' + (s.d > 0 ? '+' : '−') + Math.abs(s.d) + ' kcal.');
+}
 async function maybeAutoAdjust() {
-  const p = S.profile; if (!p || !p.autoAdjust) return;
+  const p = S.profile; if (!p || !p.autoAdjust || p.kcalMode === 'manual') return;
   const t = trend(); if (!t || !t.enough || p.lastAdjustWeek === t.week) return;
   let d = 0;
   if (p.goal === 'perder') d = t.status === 'devagar' ? -100 : t.status === 'rapido' ? 100 : 0;
@@ -577,9 +600,15 @@ function homeAlerts(d, tot, T) {
     if (w.n >= 2 && w.avg.p < T.prot * 0.9) out.push(['a-w', 'Proteína abaixo nesta semana', 'Média de ' + nf(w.avg.p) + ' g contra ' + nf(T.prot) + ' g.']);
     if (S.weights[today()] == null) out.push(['a-b', 'Peso de hoje ainda não registrado', '<button class="btn sm" data-act="weight" style="margin-top:8px">Registrar peso</button>']);
   }
-  return out.map(alertHtml).join('');
+  return (isT ? sugHtml() : '') + out.map(alertHtml).join('');
 }
 const alertHtml = ([c, t, d]) => `<div class="alert ${c}"><b>${t}</b>${d}</div>`;
+function sugHtml() {
+  const s = pendingSuggestion(); if (!s) return '';
+  const T = targets(), up = s.d > 0;
+  const why = S.profile.goal === 'manter' ? (up ? 'Seu peso caiu na última semana.' : 'Seu peso subiu na última semana.') : s.t.status === 'devagar' ? 'O peso mudou menos do que o ritmo escolhido.' : 'O peso mudou mais rápido do que o ritmo escolhido.';
+  return `<div class="alert a-b"><b>Sugestão: ${up ? 'aumentar' : 'diminuir'} ${Math.abs(s.d)} kcal por dia</b>${why} Meta: ${nf(T.kcal)} → ${nf(T.kcal + s.d)} kcal.<div class="row g8" style="margin-top:8px"><button class="btn sm pri" data-act="sugapply">Aplicar</button><button class="btn sm sec" data-act="sugdismiss">Agora não</button></div></div>`;
+}
 
 function weekStats(ws) {
   const days = [...Array(7)].map((_, i) => addDays(ws, i));
@@ -647,13 +676,13 @@ function weightCard() {
   if (t && t.status !== 'poucos') {
     const ch = t.change, pctw = ch / t.prev.avg * 100;
     const txt = (ch <= 0 ? '−' : '+') + nf(Math.abs(ch), 2) + ' kg na última semana (' + (pctw <= 0 ? '−' : '+') + nf(Math.abs(pctw), 1) + '%). Ritmo escolhido: ' + (p.goal === 'manter' ? 'manter' : nf(p.rate, 2) + ' kg/semana') + '.';
-    st = t.status === 'ok' ? ['a-g', 'No caminho certo', txt] : t.status === 'devagar' ? ['a-w', 'Mais devagar que o planejado', txt + (p.autoAdjust ? ' A meta será ajustada automaticamente.' : ' Considere ajustar a meta em 100 kcal.')] : t.status === 'rapido' ? ['a-w', 'Mais rápido que o planejado', txt + ' Ritmo rápido demais aumenta o risco de perder massa muscular (ou ganhar gordura).'] : ['a-w', t.status === 'perdendo' ? 'Peso caindo' : 'Peso subindo', txt];
+    st = t.status === 'ok' ? ['a-g', 'No caminho certo', txt] : t.status === 'devagar' ? ['a-w', 'Mais devagar que o planejado', txt + (p.autoAdjust && p.kcalMode !== 'manual' ? ' A meta será ajustada automaticamente.' : ' Considere ajustar a meta em 100 kcal.')] : t.status === 'rapido' ? ['a-w', 'Mais rápido que o planejado', txt + ' Ritmo rápido demais aumenta o risco de perder massa muscular (ou ganhar gordura).'] : ['a-w', t.status === 'perdendo' ? 'Peso caindo' : 'Peso subindo', txt];
   }
   return `<div class="card col g14" style="border-radius:24px">
     <div class="row between" style="align-items:flex-start"><div class="col g4"><span class="sm mut b">Peso · média desta semana</span><span style="font-size:30px;font-weight:800">${t?.cur ? nf(t.cur.avg, 1) + ' kg' : '—'}</span>
     ${t?.last && t?.cur ? `<span class="sm b" style="color:var(--gd)">${t.cur.avg - t.last.avg <= 0 ? '−' : '+'}${nf(Math.abs(t.cur.avg - t.last.avg), 1)} kg vs semana anterior</span>` : ''}</div>
     <div class="col g4" style="align-items:flex-end"><span class="xs mut">Último</span><span class="b" style="font-size:17px">${lastK ? nf(S.weights[lastK], 1) : '—'}</span></div></div>
-    ${chart}<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px">${weeks}</div>${alertHtml(st)}
+    ${chart}<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px">${weeks}</div>${alertHtml(st)}${sugHtml()}
     <button class="btn" data-act="weight">Registrar peso</button></div>`;
 }
 function vHistorico() {
@@ -700,16 +729,20 @@ function vPerfil() {
       </div>
       <label class="field"><span>Nível de atividade</span><select data-pf="activity">${Object.entries(ACT).map(([k, v]) => `<option value="${k}" ${p.activity === k ? 'selected' : ''}>${v.l}</option>`).join('')}</select></label>
     </div>
+    <div class="card col g12"><span class="h3">Meta de calorias</span>
+      <div class="seg" style="grid-template-columns:1fr 1fr"><button class="${p.kcalMode !== 'manual' ? 'on' : ''}" data-act="kmode" data-k="auto">Calculada pelo app</button><button class="${p.kcalMode === 'manual' ? 'on' : ''}" data-act="kmode" data-k="manual">Definir eu mesmo</button></div>
+      ${p.kcalMode === 'manual' ? `<label class="field"><span>Calorias por dia (kcal)</span><input type="number" inputmode="numeric" data-pf="manualKcal" value="${p.manualKcal ?? ''}"></label><span class="xs mut" style="line-height:1.45">Pelo cálculo seria ${nf(T.auto)} kcal. Proteína (2 g/kg) e gordura (1 g/kg) continuam iguais; o carboidrato fecha a conta. Se o peso não andar no ritmo escolhido, o app sugere aumentar ou diminuir.</span>` : ''}
+    </div>
     ${dirty ? `<button class="btn pri" data-act="psave">Salvar alterações</button>` : ''}
     <div class="card col g10" style="background:var(--ink);color:#fff"><span class="h3">Como sua meta é calculada</span>
-      ${[['Metabolismo basal (Mifflin-St Jeor)', nf(T.bmr) + ' kcal'], ['× atividade (' + nf(ACT[p.activity].f, 3).replace(/0+$/, '') + ')', nf(T.tdee) + ' kcal'], [p.goal === 'manter' ? 'Manutenção' : (p.goal === 'perder' ? 'Déficit para ' : 'Superávit para ') + kgL(p.rate) + '/semana', (T.delta < 0 ? '−' : '+') + nf(Math.abs(T.delta)) + ' kcal'], ...(T.adj ? [['Ajuste automático acumulado', (T.adj < 0 ? '−' : '+') + nf(Math.abs(T.adj)) + ' kcal']] : [])].map(([k, v]) => `<div class="row between sm" style="color:#C9CDD2;gap:10px"><span>${k}</span><span class="b" style="color:#fff">${v}</span></div>`).join('')}
+      ${[['Metabolismo basal (Mifflin-St Jeor)', nf(T.bmr) + ' kcal'], ['× atividade (' + nf(ACT[p.activity].f, 3).replace(/0+$/, '') + ')', nf(T.tdee) + ' kcal'], [p.goal === 'manter' ? 'Manutenção' : (p.goal === 'perder' ? 'Déficit para ' : 'Superávit para ') + kgL(p.rate) + '/semana', (T.delta < 0 ? '−' : '+') + nf(Math.abs(T.delta)) + ' kcal'], ...(T.adj ? [['Ajuste automático acumulado', (T.adj < 0 ? '−' : '+') + nf(Math.abs(T.adj)) + ' kcal']] : []), ...(T.manual ? [['Definida por você (cálculo: ' + nf(T.auto) + ')', nf(T.kcal) + ' kcal']] : [])].map(([k, v]) => `<div class="row between sm" style="color:#C9CDD2;gap:10px"><span>${k}</span><span class="b" style="color:#fff">${v}</span></div>`).join('')}
       <div style="height:1px;background:#2C3036"></div><div class="row between"><span class="sm" style="color:#C9CDD2">Meta diária</span><span style="font-size:24px;font-weight:800;color:#7FD6A3">${nf(T.kcal)} kcal</span></div></div>
     <div class="card col g12"><span class="h3">Macros</span>
       <div class="row" style="height:12px;border-radius:99px;overflow:hidden"><div style="height:100%;width:${T.prot * 4 / T.kcal * 100}%;background:var(--p)"></div><div style="height:100%;width:${T.fat * 9 / T.kcal * 100}%;background:var(--f)"></div><div style="height:100%;flex:1;background:var(--c)"></div></div>
       ${[['Proteína', '2 g/kg', T.prot, 'var(--p)'], ['Gordura', '1 g/kg', T.fat, 'var(--f)'], ['Carboidrato', 'o restante', T.carb, 'var(--c)']].map(([k, r, g, c]) => `<div class="row g10 sm"><span style="width:10px;height:10px;border-radius:3px;background:${c}"></span><span class="grow"><b>${k}</b> <span class="mut">· ${r}</span></span><b>${nf(g)} g</b></div>`).join('')}
       ${T.carb < 100 ? alertHtml(['a-w', 'Pouco carboidrato', 'Com esse ritmo sobram só ' + nf(T.carb) + ' g de carboidrato por dia. Considere um ritmo mais lento.']) : ''}
     </div>
-    <div class="card row between g12"><span class="col g4"><span class="h3">Ajuste automático</span><span class="sm" style="color:var(--mut2);line-height:1.45">Toda semana compara a média de peso com o ritmo escolhido e ajusta a meta em 100 kcal.</span></span><button class="toggle ${S.profile.autoAdjust ? 'on' : ''}" data-act="autoadj" aria-label="Ajuste automático" aria-pressed="${!!S.profile.autoAdjust}"><i></i></button></div>
+    <div class="card row between g12"><span class="col g4"><span class="h3">Ajuste automático</span><span class="sm" style="color:var(--mut2);line-height:1.45">${p.kcalMode === 'manual' ? 'Com a meta definida por você, o app só sugere ajustes de 100 kcal e você decide.' : 'Toda semana compara a média de peso com o ritmo escolhido e ajusta a meta em 100 kcal. Desligado, o app só sugere.'}</span></span><button class="toggle ${S.profile.autoAdjust ? 'on' : ''}" data-act="autoadj" aria-label="Ajuste automático" aria-pressed="${!!S.profile.autoAdjust}"><i></i></button></div>
     <div class="card col g12"><span class="h3">Lembrete no celular</span>
       ${reminderOn ? alertHtml(['a-g', 'Lembrete das 6h ativado', 'Todo dia às 06:00 chega uma notificação para pesar e registrar, mesmo com o app fechado. Se você já registrou, ela não aparece.']) : `<span class="sm" style="color:var(--mut2);line-height:1.45">Receba às 06:00 uma notificação para se pesar e registrar, mesmo com o app fechado.</span><button class="btn pri" data-act="notif">Ativar lembrete das 6h</button>`}
       ${reminderOn ? `<button class="btn ghost" data-act="notifoff" style="align-self:flex-start">Desativar lembrete</button>` : ''}
@@ -915,6 +948,9 @@ const A = {
   prate: (el) => { S.pdraft.rate = +el.dataset.r; render(); },
   psave: async () => { const p = S.pdraft; const wChanged = +p.weight !== +curWeight(); await saveProfile({ ...p }); if (wChanged && p.weight > 0) await saveWeight(today(), +p.weight); S.pdraft = null; toast('Perfil salvo.'); render(); },
   onbsave: async () => { const p = S.pdraft; if (!(p.name && +p.age > 0 && +p.height > 0 && +p.weight > 0)) { toast('Preencha nome, idade, altura e peso.'); return; } ['age', 'height', 'weight'].forEach((k) => { p[k] = +p[k]; }); p.adjust = 0; S.pdraft = null; await saveProfile(p); await saveWeight(today(), p.weight); render(); },
+  sugapply: async () => { await applySuggestion(); S.pdraft = null; render(); },
+  sugdismiss: async () => { const s = suggestion(); if (s) await saveProfile({ dismissWeek: s.week }); render(); },
+  kmode: (el) => { S.pdraft.kcalMode = el.dataset.k; if (el.dataset.k === 'manual' && !(+S.pdraft.manualKcal > 0)) S.pdraft.manualKcal = targets(S.pdraft).auto; render(); },
   autoadj: async () => { await saveProfile({ autoAdjust: !S.profile.autoAdjust }); if (S.pdraft) S.pdraft.autoAdjust = S.profile.autoAdjust; render(); },
   notif: async () => { await enableReminder(); render(); },
   notifoff: async () => { await saveProfile({ reminder: false }); S.pdraft = null; toast('Lembrete desativado.'); render(); },
@@ -950,7 +986,7 @@ document.addEventListener('input', (ev) => {
   if (el.dataset.rf === 'comboName') { S.reg.comboName = el.value; return; }
   if (el.dataset.lf) { S.reg.label[el.dataset.lf] = el.value; return; }
   if (el.dataset.lp) { S.reg.label.per[el.dataset.lp] = el.value === '' ? '' : +el.value; return; }
-  if (el.dataset.pf) { const k = el.dataset.pf; S.pdraft[k] = ['age', 'height', 'weight', 'target'].includes(k) ? (el.value === '' ? '' : +el.value) : el.value; return; }
+  if (el.dataset.pf) { const k = el.dataset.pf; S.pdraft[k] = ['age', 'height', 'weight', 'target', 'manualKcal'].includes(k) ? (el.value === '' ? '' : +el.value) : el.value; return; }
 });
 document.addEventListener('change', async (ev) => {
   const el = ev.target;
