@@ -694,11 +694,11 @@ function toggleVoice() {
 /* ---------- renderização ---------- */
 function ring(pct, color) {
   const C = 314, v = Math.max(0, Math.min(1, pct)) * C;
-  return `<svg width="92" height="92" viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="50" fill="none" stroke="#E7E9E5" stroke-width="12"/><circle cx="60" cy="60" r="50" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" stroke-dasharray="${v} ${C}" transform="rotate(-90 60 60)"/><text x="60" y="67" text-anchor="middle" font-family="Inter" font-size="21" font-weight="700" fill="#14161A">${Math.round(pct * 100)}%</text></svg>`;
+  return `<svg width="92" height="92" viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="50" fill="none" stroke="#E7E9E5" stroke-width="12"/><circle cx="60" cy="60" r="50" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" stroke-dasharray="${v} ${C}" transform="rotate(-90 60 60)" data-am="ring" data-av="${v}"/><text x="60" y="67" text-anchor="middle" font-family="Inter" font-size="21" font-weight="700" fill="#14161A" data-an="ringpct" data-anv="${Math.round(pct * 100)}" data-asuf="%">${Math.round(pct * 100)}%</text></svg>`;
 }
 function macroBars(tot, T) {
   const m = [['Proteína', tot.p, T.prot, 'var(--p)'], ['Carbo', tot.c, T.carb, 'var(--c)'], ['Gordura', tot.f, T.fat, 'var(--f)']];
-  return `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:14px">${m.map(([l, v, g, c]) => `<div class="col g8"><span class="sm mut b">${l}</span><div class="bar"><div style="width:${Math.min(100, g ? v / g * 100 : 0)}%;background:${c}"></div></div><span style="font-size:16px;font-weight:700">${nf(v)}<span class="sm mut" style="font-weight:500"> / ${nf(g)} g</span></span></div>`).join('')}</div>`;
+  return `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:14px">${m.map(([l, v, g, c], i) => `<div class="col g8"><span class="sm mut b">${l}</span><div class="bar"><div data-am="mb${i}" data-av="${Math.min(100, g ? v / g * 100 : 0)}" style="width:${Math.min(100, g ? v / g * 100 : 0)}%;background:${c}"></div></div><span style="font-size:16px;font-weight:700">${nf(v)}<span class="sm mut" style="font-weight:500"> / ${nf(g)} g</span></span></div>`).join('')}</div>`;
 }
 function nav() {
   const b = (v, ic, l) => `<button data-act="go" data-v="${v}" class="${S.view === v ? 'on' : ''}">${ic}${l}</button>`;
@@ -728,7 +728,7 @@ function vHoje() {
   const meals = MEALS.map(([k, l]) => {
     const list = all.filter((e) => e.meal === k); const s = sumE(list.filter((e) => fut || !e.planned));
     return `<div class="card col g10"><div class="row between"><div class="col g4"><span style="font-size:16px;font-weight:700">${l}</span><span class="sm mut">${nf(s.kcal)} kcal · ${nf(s.p)} P · ${nf(s.c)} C · ${nf(s.f)} G</span></div><button class="icon" style="background:var(--ink);color:#fff" data-act="regmeal" data-m="${k}" aria-label="Adicionar em ${l}">${I.plus}</button></div>
-    ${list.map((e) => { const t = eTot(e); return `<div class="item ${e.planned ? 'plan' : ''}"><button data-act="edit" data-id="${e.id}" class="grow col g4" style="border:0;background:transparent;text-align:left;padding:0"><span style="font-size:14px;font-weight:600">${esc(e.name)}</span><span class="xs mut">${qty(e)} · ${esc(e.src)}${e.planned ? ' · planejado' : ''}</span></button>${e.planned && !fut ? `<button class="btn sm pri" data-act="ate" data-id="${e.id}">Comi</button>` : ''}<span class="b" style="font-size:14px">${nf(t.kcal)}</span></div>`; }).join('')}
+    ${list.map((e) => { const t = eTot(e); return `<div class="item ${e.planned ? 'plan' : ''}" data-ak="${e.id}"><button data-act="edit" data-id="${e.id}" class="grow col g4" style="border:0;background:transparent;text-align:left;padding:0"><span style="font-size:14px;font-weight:600">${esc(e.name)}</span><span class="xs mut">${qty(e)} · ${esc(e.src)}${e.planned ? ' · planejado' : ''}</span></button>${e.planned && !fut ? `<button class="btn sm pri" data-act="ate" data-id="${e.id}">Comi</button>` : ''}<span class="b" style="font-size:14px">${nf(t.kcal)}</span></div>`; }).join('')}
     ${!list.length ? `<div class="sm mut" style="padding:10px;border:1.5px dashed #CDD1CB;border-radius:12px;text-align:center">${fut ? 'Nada planejado ainda' : 'Nada registrado ainda'}</div>` : ''}</div>`;
   }).join('');
   return `<div class="pad col g16">
@@ -737,7 +737,7 @@ function vHoje() {
     ${!isT ? `<button class="btn ghost" data-act="date" data-d="${today()}" style="align-self:flex-start;padding:0;min-height:30px">Voltar para hoje</button>` : ''}
     <div class="card col g16" style="border-radius:24px;padding:22px">
       <div class="row between"><div class="col g4"><span class="sm mut b">${fut ? 'Planejado' : isT ? 'Meta de hoje' : 'Meta do dia'} · ${goalLabel()}</span>
-      <div class="row g6" style="align-items:baseline"><span style="font-size:38px;font-weight:800;letter-spacing:-1px">${nf(tot.kcal)}</span><span class="mut b">/ ${nf(T.kcal)} kcal</span></div>
+      <div class="row g6" style="align-items:baseline"><span style="font-size:38px;font-weight:800;letter-spacing:-1px;font-variant-numeric:tabular-nums" data-an="kcal" data-anv="${Math.round(tot.kcal)}">${nf(tot.kcal)}</span><span class="mut b">/ ${nf(T.kcal)} kcal</span></div>
       <span class="b sm" style="color:${rem >= 0 ? 'var(--gd)' : 'var(--rt)'}">${rem >= 0 ? (fut ? 'Faltam ' : 'Restam ') + nf(rem) + ' kcal' : 'Passou ' + nf(-rem) + ' kcal'}</span></div>
       ${ring(tot.kcal / T.kcal, rem >= 0 ? 'var(--g)' : '#C0392B')}</div>
       ${macroBars(tot, T)}</div>
@@ -791,7 +791,7 @@ function vProgresso() {
   const H = 130;
   const bars = st.days.map((d) => {
     const k = sumE(confirmed(d)).kcal; const c = !k ? '#E7E9E5' : d === today() ? '#B9E3C9' : k > T.kcal * 1.1 || k < T.kcal * 0.85 ? 'var(--c)' : 'var(--p)';
-    return `<div class="c"><span class="v">${k ? nf(k) : '—'}</span><div class="k" style="height:${Math.max(4, k / max * H)}px;background:${c}"></div><span class="xs mut b">${WD[pd(d).getDay()]}</span></div>`;
+    return `<div class="c"><span class="v">${k ? nf(k) : '—'}</span><div class="k" data-am="pb${d}" data-av="${Math.max(4, k / max * H)}" data-ap="height" style="height:${Math.max(4, k / max * H)}px;background:${c}"></div><span class="xs mut b">${WD[pd(d).getDay()]}</span></div>`;
   }).join('');
   const diff = st.n ? (st.avg.kcal / T.kcal - 1) * 100 : 0;
   const mac = [['Proteína', st.avg.p, T.prot, 'var(--p)', 0.9, 1.25], ['Carboidrato', st.avg.c, T.carb, 'var(--c)', 0.8, 1.15], ['Gordura', st.avg.f, T.fat, 'var(--f)', 0.8, 1.2]];
@@ -817,7 +817,7 @@ function vProgresso() {
       <div class="bars">${bars}<div class="goalline" style="bottom:${goalY}px"></div><span class="xs b" style="position:absolute;right:0;bottom:${goalY + 3}px;background:#fff;padding:0 4px">meta ${nf(T.kcal)}</span></div>
       <div class="row between sm" style="padding-top:12px;border-top:1px solid var(--line)"><span class="mut">Semana até agora</span><span class="b">${nf(st.total)} / ${nf(T.kcal * 7)} kcal</span></div>
     </div>
-    <div class="card col g16"><span class="h3">Macros · média diária</span>${mac.map(([l, v, g, c, lo, hi]) => { const s = !st.n ? ['', 'var(--mut)', 'Sem dias completos'] : v < g * lo ? ['', 'var(--rt)', 'Abaixo · faltam ' + nf(g - v) + ' g por dia'] : v > g * hi ? ['', '#8A5300', 'Acima · +' + nf(v - g) + ' g por dia'] : ['', 'var(--gd)', 'Dentro da meta']; return `<div class="col g8"><div class="row between"><span class="b sm">${l}</span><span class="b sm">${nf(v)} <span class="mut" style="font-weight:500">/ ${nf(g)} g</span></span></div><div class="bar" style="position:relative;overflow:visible"><div style="width:${Math.min(100, v / g * 80)}%;background:${c}"></div><div style="position:absolute;left:80%;top:-4px;width:2px;height:16px;background:var(--ink)"></div></div><span class="xs b" style="color:${s[1]}">${s[2]}</span></div>`; }).join('')}</div>
+    <div class="card col g16"><span class="h3">Macros · média diária</span>${mac.map(([l, v, g, c, lo, hi]) => { const s = !st.n ? ['', 'var(--mut)', 'Sem dias completos'] : v < g * lo ? ['', 'var(--rt)', 'Abaixo · faltam ' + nf(g - v) + ' g por dia'] : v > g * hi ? ['', '#8A5300', 'Acima · +' + nf(v - g) + ' g por dia'] : ['', 'var(--gd)', 'Dentro da meta']; return `<div class="col g8"><div class="row between"><span class="b sm">${l}</span><span class="b sm">${nf(v)} <span class="mut" style="font-weight:500">/ ${nf(g)} g</span></span></div><div class="bar" style="position:relative;overflow:visible"><div data-am="am${l}" data-av="${Math.min(100, v / g * 80)}" style="width:${Math.min(100, v / g * 80)}%;background:${c}"></div><div style="position:absolute;left:80%;top:-4px;width:2px;height:16px;background:var(--ink)"></div></div><span class="xs b" style="color:${s[1]}">${s[2]}</span></div>`; }).join('')}</div>
     ${alerts.length ? `<div class="col g8"><span class="h3" style="padding-top:4px">Avisos da semana</span>${alerts.map(alertHtml).join('')}</div>` : ''}
     ${weightCard()}
   </div>`;
@@ -966,10 +966,10 @@ function resRow(f, kind, i) {
   return `<div class="item"><span class="grow col g4"><span class="b sm">${esc(f.name)}</span><span class="row g6"><span class="badge">${esc(f.src)}</span><span class="xs mut">${nf(f.per.kcal)} kcal · ${nf(f.per.p, 1)} P · ${nf(f.per.c, 1)} C · ${nf(f.per.f, 1)} G ${f.uo ? '/unidade' : '/100 g'}</span></span></span><button class="icon" style="background:var(--g);color:#fff;width:40px;height:40px" data-act="${kind}add" data-i="${i}" aria-label="Adicionar ${esc(f.name)}">${I.plus}</button></div>`;
 }
 function draftRow(x) {
-  if (!x.food) return `<div class="item"><span class="grow col g4"><span class="b sm">“${esc(x.raw)}”</span><span class="xs" style="color:var(--rt);font-weight:600">Não encontrei. Use a busca para escolher o alimento.</span></span><button class="btn sm sec" data-act="drm" data-id="${x.id}">Remover</button></div>`;
+  if (!x.food) return `<div class="item" data-ak="${x.id}"><span class="grow col g4"><span class="b sm">“${esc(x.raw)}”</span><span class="xs" style="color:var(--rt);font-weight:600">Não encontrei. Use a busca para escolher o alimento.</span></span><button class="btn sm sec" data-act="drm" data-id="${x.id}">Remover</button></div>`;
   const t = sumE([{ per: x.food.per, grams: x.grams }]);
   const alts = x.alts.length > 1 ? `<select class="alt" data-dalt="${x.id}">${x.alts.map((a, i) => `<option value="${i}" ${a.key === x.food.key ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>` : `<span class="b sm">${esc(x.food.name)}</span>`;
-  return `<div class="item" style="align-items:flex-start"><button class="toggle" style="width:24px;height:24px;border-radius:7px;padding:0;align-items:center;justify-content:center;background:${x.on ? 'var(--g)' : '#CDD1CB'};color:#fff;margin-top:2px" data-act="don" data-id="${x.id}" aria-label="Incluir" aria-pressed="${x.on}">${x.on ? I.check : ''}</button>
+  return `<div class="item" data-ak="${x.id}" style="align-items:flex-start"><button class="toggle" style="width:24px;height:24px;border-radius:7px;padding:0;align-items:center;justify-content:center;background:${x.on ? 'var(--g)' : '#CDD1CB'};color:#fff;margin-top:2px" data-act="don" data-id="${x.id}" aria-label="Incluir" aria-pressed="${x.on}">${x.on ? I.check : ''}</button>
     <span class="grow col g4">${alts}<span class="row g6" style="flex-wrap:wrap"><span class="badge">${esc(x.food.src)}</span><span class="xs mut">${nf(t.p)} P · ${nf(t.c)} C · ${nf(t.f)} G</span></span>${x.est ? `<span class="xs" style="color:#8A5300;font-weight:600">Quantidade estimada — confira</span>` : ''}</span>
     <span class="col g4" style="align-items:flex-end"><span class="row g4"><input class="num" type="number" inputmode="decimal" step="${x.food.uo ? 0.5 : 1}" data-dg="${x.id}" value="${x.food.uo ? x.grams / 100 : x.grams}"><span class="xs mut b">${x.food.uo ? 'un.' : 'g'}</span></span><span class="xs mut b" data-dk="${x.id}">${nf(t.kcal)} kcal</span></span></div>`;
 }
@@ -1067,9 +1067,93 @@ function render() {
       nv.replaceWith(ae); kept = true;
     }
   }
+  const snap = motionSnap();
   $app.replaceChildren(...tmp.childNodes);
   if (kept) { if (document.activeElement !== ae) ae.focus({ preventScroll: true }); keep = null; }
   if (keep) { const el = $app.querySelector(keep.sel); if (el && document.activeElement !== el) { el.focus(); try { if (keep.s != null) el.setSelectionRange(keep.s, keep.s); } catch (e) {} } }
+  motionPlay(snap);
+}
+
+/* ---------- movimento ----------
+   A tela é redesenhada a cada mudança, então comparamos o antes e o depois
+   e animamos só o que mudou. Tudo curto (até ~300 ms) e nada bloqueia o toque. */
+const EASE = 'cubic-bezier(.2,.8,.2,1)';
+const reduceMotion = () => window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+const MGROUPS = ['.seg', '.tabs5', '.days', 'nav.tab'];
+let mLast = { scene: null, sheet: null, toast: '' };
+const sceneKey = () => (gate ? 'gate' : S.loading ? 'load' : S.view + '|' + S.date + '|' + (S.view === 'registrar' ? S.reg.mode : '') + '|' + (S.histTab || ''));
+function motionSnap() {
+  const m = {}, n = {}, k = new Set(), g = {};
+  $app.querySelectorAll('[data-am]').forEach((el) => { m[el.dataset.am] = +el.dataset.av; });
+  $app.querySelectorAll('[data-an]').forEach((el) => { n[el.dataset.an] = +el.dataset.anv; });
+  $app.querySelectorAll('[data-ak]').forEach((el) => k.add(el.dataset.ak));
+  MGROUPS.forEach((sel) => $app.querySelectorAll(sel).forEach((grp, i) => {
+    const a = grp.querySelector(':scope > .on, :scope > .sel'); if (!a) return;
+    const gr = grp.getBoundingClientRect(), r = a.getBoundingClientRect(); g[sel + i] = { x: r.left - gr.left, w: r.width };
+  }));
+  const sheet = $app.querySelector('.sheetbg'), toastEl = $app.querySelector('.toast');
+  const tg = [...$app.querySelectorAll('.toggle > i')].map((i) => i.parentElement.classList.contains('on'));
+  return { m, n, k, g, tg, sheet: sheet && sheet.cloneNode(true), toastEl: toastEl && toastEl.cloneNode(true), scene: mLast.scene };
+}
+function ghostOut(node, anims) {
+  // o elemento que saiu da tela ganha uma cópia que anima a saída e some
+  node.style.pointerEvents = 'none'; document.body.appendChild(node);
+  const a = anims(node); Promise.all(a.map((x) => x.finished)).catch(() => {}).then(() => node.remove());
+}
+function tween(el, from, to, suf) {
+  const t0 = performance.now(), d = 450;
+  const step = (t) => { const p = Math.min(1, (t - t0) / d), e = 1 - Math.pow(1 - p, 3); el.textContent = nf(from + (to - from) * e) + (suf || ''); if (p < 1 && el.isConnected) requestAnimationFrame(step); };
+  requestAnimationFrame(step);
+}
+function motionPlay(o) {
+  const scene = sceneKey(), entering = scene !== o.scene, sheetType = S.sheet ? S.sheet.type : null;
+  mLast.scene = scene;
+  if (reduceMotion() || !$app.animate) { mLast.sheet = sheetType; mLast.toast = S.toast; return; }
+  // 1. troca de tela: o conteúdo sobe de leve, em cascata curta
+  if (entering && o.scene) {
+    const blocks = [...$app.querySelectorAll('.pad > *, .center > *')].filter((el) => el.getBoundingClientRect().top < innerHeight).slice(0, 8);
+    blocks.forEach((el, i) => el.animate([{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 280, delay: Math.min(i, 5) * 28, easing: EASE, fill: 'backwards' }));
+  }
+  // 2. anel e barras deslizam do valor anterior para o novo
+  $app.querySelectorAll('[data-am]').forEach((el) => {
+    const to = +el.dataset.av, from = o.m[el.dataset.am] != null && !entering ? o.m[el.dataset.am] : entering && o.scene ? 0 : null;
+    if (from == null || from === to || !isFinite(from) || !isFinite(to)) return;
+    const prop = el.dataset.am === 'ring' ? 'strokeDasharray' : el.dataset.ap || 'width';
+    const fmt = (v) => prop === 'strokeDasharray' ? v + ' 314' : prop === 'height' ? v + 'px' : v + '%';
+    el.animate([{ [prop]: fmt(from) }, { [prop]: fmt(to) }], { duration: entering ? 650 : 500, delay: entering ? 80 : 0, easing: EASE, fill: 'backwards' });
+  });
+  $app.querySelectorAll('[data-an]').forEach((el) => {
+    const to = +el.dataset.anv, from = !entering ? o.n[el.dataset.an] : null;
+    if (from != null && from !== to && isFinite(from) && isFinite(to)) tween(el, from, to, el.dataset.asuf);
+  });
+  // 3. itens novos na lista aparecem suavemente
+  if (!entering) $app.querySelectorAll('[data-ak]').forEach((el) => {
+    if (!o.k.has(el.dataset.ak)) el.animate([{ opacity: 0, transform: 'translateY(-6px)', background: 'var(--gl)' }, { opacity: 1, transform: 'none', background: 'transparent' }], { duration: 420, easing: EASE });
+  });
+  // 4. seleção desliza entre as opções (abas, dias, barra inferior)
+  MGROUPS.forEach((sel) => $app.querySelectorAll(sel).forEach((grp, i) => {
+    if (entering && sel !== 'nav.tab' && !(sel === '.days' && S.view === 'hoje')) return;
+    const prev = o.g[sel + i], a = grp.querySelector(':scope > .on, :scope > .sel'); if (!prev || !a) return;
+    const gr = grp.getBoundingClientRect(), r = a.getBoundingClientRect(), dx = prev.x - (r.left - gr.left);
+    if (Math.abs(dx) < 1) return;
+    try { a.animate([{ transform: `translateX(${dx}px) scaleX(${prev.w / r.width})` }, { transform: 'none' }], { duration: 300, easing: EASE, pseudoElement: '::before' }); } catch (e) {}
+  }));
+  // chaves liga/desliga: a bolinha corre para o outro lado
+  if (!entering) [...$app.querySelectorAll('.toggle > i')].forEach((i, idx) => { const on = i.parentElement.classList.contains('on'); if (o.tg[idx] != null && o.tg[idx] !== on) i.animate([{ transform: `translateX(${on ? -20 : 20}px)` }, { transform: 'none' }], { duration: 220, easing: EASE }); });
+  // 5. folha inferior: sobe ao abrir, desce ao fechar
+  const sh = $app.querySelector('.sheetbg');
+  if (sh && sheetType !== mLast.sheet && !o.sheet) {
+    sh.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' });
+    sh.firstElementChild.animate([{ transform: 'translateY(100%)' }, { transform: 'none' }], { duration: 320, easing: EASE });
+  } else if (!sh && o.sheet) {
+    ghostOut(o.sheet, (n) => [n.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 220, easing: 'ease-in', fill: 'forwards' }), n.firstElementChild.animate([{ transform: 'none' }, { transform: 'translateY(100%)' }], { duration: 240, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' })]);
+  }
+  mLast.sheet = sheetType;
+  // 6. aviso (toast): entra subindo, sai desbotando
+  const te = $app.querySelector('.toast');
+  if (te && S.toast !== mLast.toast) te.animate([{ opacity: 0, transform: 'translate(-50%, 12px) scale(.97)' }, { opacity: 1, transform: 'translate(-50%, 0)' }], { duration: 260, easing: EASE });
+  else if (!te && o.toastEl) ghostOut(o.toastEl, (n) => [n.animate([{ opacity: 1 }, { opacity: 0, transform: 'translate(-50%, 6px)' }], { duration: 200, easing: 'ease-in', fill: 'forwards' })]);
+  mLast.toast = S.toast;
 }
 
 /* ---------- eventos ---------- */
