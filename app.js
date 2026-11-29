@@ -563,9 +563,15 @@ async function detectCode(cv) {
   return null;
 }
 let camStream = null, camTimer = null;
-async function getRearStream(hi) {
+async function getRearStream(hi, devId) {
   const base = { width: { ideal: hi ? 3840 : 1920 }, height: { ideal: hi ? 2160 : 1080 } };
   let st;
+  if (devId) {
+    st = await navigator.mediaDevices.getUserMedia({ video: { ...base, deviceId: { exact: devId } } });
+    const t = st.getVideoTracks()[0];
+    try { const caps = t.getCapabilities ? t.getCapabilities() : {}; if (caps.focusMode && caps.focusMode.includes('continuous')) await t.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {}
+    return st;
+  }
   try { st = await navigator.mediaDevices.getUserMedia({ video: { ...base, facingMode: { exact: 'environment' } } }); }
   catch (e) { st = await navigator.mediaDevices.getUserMedia({ video: { ...base, facingMode: 'environment' } }); }
   let t = st.getVideoTracks()[0], set = t.getSettings ? t.getSettings() : {};
@@ -577,9 +583,10 @@ async function getRearStream(hi) {
   try { const caps = t.getCapabilities ? t.getCapabilities() : {}; if (caps.focusMode && caps.focusMode.includes('continuous')) await t.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {}
   return st;
 }
-async function openCam(kind) {
-  stopCam();
-  try { camStream = await getRearStream(kind === 'label'); } catch (e) { toast('Não consegui abrir a câmera. Libere a câmera para o site nas configurações do Chrome.'); return; }
+async function openCam(kind, devId) {
+  stopCam(true);
+  try { camStream = await getRearStream(kind === 'label', devId); } catch (e) { S.reg.cam = null; render(); toast('Não consegui abrir a câmera. Libere a câmera para o site nas configurações do Chrome.'); return; }
+  if (kind === 'label') await setupLabelCam();
   S.reg.cam = kind; render();
   if (kind === 'scan' && !nativeOk) getZx().catch(() => {});
   const v = document.getElementById('cam'); v.srcObject = camStream; await v.play().catch(() => {});
@@ -614,13 +621,46 @@ async function camFocusAt(x, y) {
   if (!Object.keys(adv).length) return false;
   try { await t.applyConstraints({ advanced: [adv] }); return true; } catch (e) { return false; }
 }
+// A câmera principal do celular não foca muito perto. Por isso: zoom (segura mais longe, onde o foco funciona),
+// troca de lente (alguns celulares expõem a teleobjetiva/macro) e foco manual quando o celular permite.
+async function setupLabelCam() {
+  const t = camTrack(); const caps = t && t.getCapabilities ? t.getCapabilities() : {};
+  const o = { zooms: [], zoom: 1, focus: null, lenses: [], cur: (t.getSettings() || {}).deviceId };
+  if (caps.zoom && caps.zoom.max >= 1.5) {
+    o.zooms = [1, 2, 3, 4].filter((z) => z >= (caps.zoom.min || 1) && z <= caps.zoom.max);
+    const z0 = o.zooms.includes(2) ? 2 : 1;
+    try { await t.applyConstraints({ advanced: [{ zoom: z0 }] }); o.zoom = z0; } catch (e) {}
+  }
+  if (caps.focusDistance && caps.focusDistance.max > caps.focusDistance.min && caps.focusMode && caps.focusMode.includes('manual')) o.focus = { min: caps.focusDistance.min, max: caps.focusDistance.max, step: caps.focusDistance.step || 0.01, val: null };
+  try { o.lenses = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput' && d.deviceId && !/front|frontal|user|selfie/i.test(d.label)).map((d) => d.deviceId); } catch (e) {}
+  S.reg.camOpt = o;
+}
+// nitidez = variância do laplaciano no centro da imagem (quanto maior, mais nítido)
+function sharpness(src, w, h) {
+  const W = 400, H = Math.round(W * 0.6), c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(src, w * 0.2, h * 0.25, w * 0.6, h * 0.5, 0, 0, W, H);
+  const d = x.getImageData(0, 0, W, H).data, g = new Float32Array(W * H);
+  for (let i = 0; i < W * H; i++) g[i] = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11;
+  let s = 0, s2 = 0, n = 0;
+  for (let y = 1; y < H - 1; y++) for (let k = 1; k < W - 1; k++) { const i = y * W + k, l = 4 * g[i] - g[i - 1] - g[i + 1] - g[i - W] - g[i + W]; s += l; s2 += l * l; n++; }
+  return s2 / n - (s / n) ** 2;
+}
 async function snapLabel() {
   const v = document.getElementById('cam'), t = camTrack();
   if (!t || !v || S.reg.snapping) return;
   S.reg.snapping = true; render();
-  let blob = null;
+  let blob = null, best = null, bestS = -1;
+  const o = S.reg.camOpt || {};
   try {
-    if (await camFocusAt(0.5, 0.5)) await new Promise((r) => setTimeout(r, 700));
+    if (!(o.focus && o.focus.val != null) && await camFocusAt(0.5, 0.5)) await new Promise((r) => setTimeout(r, 700));
+    // rajada de quadros do vídeo: fica com o mais nítido
+    let a = document.createElement('canvas');
+    for (let i = 0; i < 8 && v.videoWidth; i++) {
+      a.width = v.videoWidth; a.height = v.videoHeight; a.getContext('2d').drawImage(v, 0, 0);
+      const sc = sharpness(a, a.width, a.height);
+      if (sc > bestS) { const tmp = best; best = a; bestS = sc; a = tmp || document.createElement('canvas'); }
+      await new Promise((r) => setTimeout(r, 120));
+    }
     if ('ImageCapture' in window) {
       const ic = new ImageCapture(t); let opts = {};
       try { const pc = await ic.getPhotoCapabilities(); if (pc.imageWidth && pc.imageWidth.max) { const w = Math.min(pc.imageWidth.max, 4032); opts = { imageWidth: w, imageHeight: Math.round(pc.imageHeight.max * w / pc.imageWidth.max) }; } } catch (e) {}
@@ -628,15 +668,13 @@ async function snapLabel() {
       try { blob = await tp(opts); } catch (e) { try { blob = await tp(); } catch (e2) { blob = null; } }
     }
   } catch (e) { blob = null; }
-  if (!blob && v.videoWidth) {
-    const cv = document.createElement('canvas'); cv.width = v.videoWidth; cv.height = v.videoHeight;
-    cv.getContext('2d').drawImage(v, 0, 0);
-    blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.95));
-  }
+  // compara a foto com o melhor quadro do vídeo e usa a mais nítida
+  if (blob && best) { try { const bm = await createImageBitmap(blob); const ps = sharpness(bm, bm.width, bm.height); if (bm.close) bm.close(); if (ps >= bestS * 0.8) best = null; } catch (e) { best = null; } }
+  if (best) { const b2 = await new Promise((r) => best.toBlob(r, 'image/jpeg', 0.95)); if (b2) blob = b2; }
   S.reg.snapping = false; stopCam();
   if (blob) readLabel(blob); else { render(); toast('Não consegui tirar a foto. Tente de novo ou use a galeria.'); }
 }
-function stopCam() { clearInterval(camTimer); camTimer = null; if (camStream) camStream.getTracks().forEach((t) => t.stop()); camStream = null; if (S.reg.cam) { S.reg.cam = null; render(); } }
+function stopCam(keep) { clearInterval(camTimer); camTimer = null; if (camStream) camStream.getTracks().forEach((t) => t.stop()); camStream = null; if (S.reg.cam && !keep) { S.reg.cam = null; render(); } }
 async function scanPhoto(file) {
   toast('Lendo o código…');
   try {
@@ -970,6 +1008,13 @@ function draftRow(x) {
     <span class="grow col g4">${alts}<span class="row g6" style="flex-wrap:wrap"><span class="badge">${esc(x.food.src)}</span><span class="xs mut">${nf(t.p)} P · ${nf(t.c)} C · ${nf(t.f)} G</span></span>${x.est ? `<span class="xs" style="color:#8A5300;font-weight:600">Quantidade estimada — confira</span>` : ''}</span>
     <span class="col g4" style="align-items:flex-end"><span class="row g4"><input class="num" type="number" inputmode="decimal" step="${x.food.uo ? 0.5 : 1}" data-dg="${x.id}" value="${x.food.uo ? x.grams / 100 : x.grams}"><span class="xs mut b">${x.food.uo ? 'un.' : 'g'}</span></span><span class="xs mut b" data-dk="${x.id}">${nf(t.kcal)} kcal</span></span></div>`;
 }
+function camCtl() {
+  const o = S.reg.camOpt; if (!o) return '';
+  const zs = o.zooms.length > 1 ? `<div class="seg" style="flex:1;grid-template-columns:repeat(${o.zooms.length},1fr)">${o.zooms.map((z) => `<button class="${o.zoom === z ? 'on' : ''}" data-act="camzoom" data-z="${z}">${z}×</button>`).join('')}</div>` : '';
+  const ln = o.lenses.length > 1 ? `<button class="btn sm sec" data-act="camlens">Trocar lente (${o.lenses.indexOf(o.cur) + 1}/${o.lenses.length})</button>` : '';
+  const fc = o.focus ? `<div class="row g10" style="align-items:center"><span class="xs mut b">Foco</span><input type="range" class="grow" data-camfocus min="${o.focus.min}" max="${o.focus.max}" step="${o.focus.step}" value="${o.focus.val ?? o.focus.min}" aria-label="Foco manual"><button class="btn sm ${o.focus.val == null ? 'pri' : 'sec'}" data-act="camauto">Auto</button></div>` : '';
+  return zs || ln || fc ? `<div class="col g8">${zs || ln ? `<div class="row g10" style="align-items:center">${zs}${ln}</div>` : ''}${fc}</div>` : '';
+}
 function vLabel() {
   const L = S.reg.label || (S.reg.label = { barcode: '', name: '', brand: '', portion: '', per: { kcal: '', p: '', c: '', f: '' }, status: 'idle', eat: '' });
   const v = (k) => L.per[k] === '' || L.per[k] == null ? '' : L.per[k];
@@ -978,7 +1023,8 @@ function vLabel() {
   return `<div class="col g12">
     ${S.reg.camKilled ? alertHtml(['a-w', 'O Android fechou o Prato enquanto a câmera estava aberta', 'Isso acontece quando falta memória no celular. Tire a foto da tabela com o app de câmera normal e depois toque em “Escolher foto da galeria”.']) : ''}
     ${S.reg.cam === 'label' ? `<div class="scanwrap"><video id="cam" class="lab" playsinline muted data-act="camtap"></video></div>
-    <span class="xs mut" style="text-align:center;line-height:1.45">Segure a uns 20 cm, com a tabela reta e sem reflexo. Toque na imagem para focar.</span>
+    ${camCtl()}
+    <span class="xs mut" style="text-align:center;line-height:1.45">Afaste o celular (uns 30 cm) e use o zoom para a tabela encher a tela: de perto a câmera não foca. Toque na imagem para focar.</span>
     <div class="row g10"><button class="btn sec" data-act="camstop">Cancelar</button><button class="btn pri grow" data-act="snaplabel" ${S.reg.snapping ? 'disabled' : ''}>${S.reg.snapping ? '<span class="spin"></span> Focando…' : 'Tirar foto'}</button></div>`
     : `<button class="btn" style="display:flex;align-items:center;justify-content:center;gap:8px" data-act="labelcam">${I.label} Fotografar tabela nutricional</button>
     <label class="btn sec" style="display:flex;align-items:center;justify-content:center">Escolher foto da galeria<input type="file" accept="image/*" data-act-change="ocr" style="display:none"></label>
@@ -1182,6 +1228,9 @@ const A = {
   offadd: (el) => { const f = S.reg.off[+el.dataset.i]; addDraft(f, f.serving || 100, true); toast('Adicionado à lista. Ajuste as gramas.'); },
   scan: () => openCam('scan'),
   labelcam: () => openCam('label'),
+  camzoom: async (el) => { const o = S.reg.camOpt, t = camTrack(), z = +el.dataset.z; if (!o || !t) return; try { await t.applyConstraints({ advanced: [{ zoom: z }] }); o.zoom = z; } catch (e) {} render(); },
+  camlens: () => { const o = S.reg.camOpt; if (!o || o.lenses.length < 2) return; const i = (o.lenses.indexOf(o.cur) + 1) % o.lenses.length; openCam('label', o.lenses[i]); },
+  camauto: async () => { const o = S.reg.camOpt, t = camTrack(); if (!o || !o.focus || !t) return; o.focus.val = null; try { await t.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {} render(); },
   snaplabel: () => snapLabel(),
   camtap: (el, e) => { const r = el.getBoundingClientRect(); if (e && e.clientX != null) camFocusAt(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))).then((ok) => { if (ok) toast('Focando…'); }); },
   camstop: () => stopCam(),
@@ -1251,6 +1300,7 @@ document.addEventListener('click', (ev) => {
 let qTimer = null;
 document.addEventListener('input', (ev) => {
   const el = ev.target;
+  if (el.hasAttribute && el.hasAttribute('data-camfocus')) { const o = S.reg.camOpt, t = camTrack(); if (o && o.focus && t) { o.focus.val = +el.value; t.applyConstraints({ advanced: [{ focusMode: 'manual', focusDistance: o.focus.val }] }).catch(() => {}); } return; }
   if (el.id === 'q') {
     S.reg.q = el.value; S.reg.offErr = false; S.reg.results = searchLocal(el.value, 10); render();
     clearTimeout(qTimer);
