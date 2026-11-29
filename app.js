@@ -472,9 +472,9 @@ function enhance(cv) {
   for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc > N * 0.01) { lo = i; break; } }
   acc = 0; for (let i = 255; i >= 0; i--) { acc += hist[i]; if (acc > N * 0.01) { hi = i; break; } }
   const kk = 255 / Math.max(1, hi - lo);
-  for (let j = 0; j < N; j++) g[j] = Math.max(0, Math.min(255, (g[j] - lo) * kk));
+  for (let j = 0; j < N; j++) g[j] = Math.max(0, Math.min(255, Math.round((g[j] - lo) * kk)));
   // média local (imagem integral) para separar tinta do fundo
-  const IW = W + 1, ii = new Float64Array(IW * (H + 1)), r = Math.max(15, (W / 40) | 0);
+  const IW = W + 1, ii = new Uint32Array(IW * (H + 1)), r = Math.max(15, (W / 40) | 0);
   for (let y = 0; y < H; y++) { let row = 0; for (let x = 0; x < W; x++) { row += g[y * W + x]; ii[(y + 1) * IW + x + 1] = ii[y * IW + x + 1] + row; } }
   const mean = new Float32Array(N), ink = new Uint8Array(N);
   for (let y = 0; y < H; y++) {
@@ -502,6 +502,7 @@ async function getOcr() {
   return ocrWorker;
 }
 async function readLabel(file) {
+  S.reg.camKilled = false;
   const L = S.reg.label; L.status = 'reading'; L.progress = 0; render();
   try {
     const orig = await fileToCanvas(file, 2400, 1800);
@@ -584,17 +585,23 @@ async function openCam(kind) {
   const v = document.getElementById('cam'); v.srcObject = camStream; await v.play().catch(() => {});
   if (kind !== 'scan') return;
   const cv = document.createElement('canvas'), ctx = cv.getContext('2d', { willReadFrequently: true });
-  let busy = false, n = 0;
+  // Uma leitura de quadro borrado pode passar no dígito verificador por acaso (1 em 10).
+  // Só aceitamos o código quando o mesmo número aparece em duas leituras.
+  let busy = false, n = 0, last = null, hinted = false; const t0 = Date.now();
   camTimer = setInterval(async () => {
     if (busy || !v.videoWidth) return; busy = true; n++;
     const W = v.videoWidth, H = v.videoHeight;
-    const cr = n % 2 ? [0, 0, W, H] : [W * 0.1, H * 0.3, W * 0.8, H * 0.4];
+    // alterna: retângulo-guia em resolução cheia (mais nítido) e quadro inteiro reduzido
+    const cr = n % 2 ? [W * 0.15, H * 0.3, W * 0.7, H * 0.4] : [0, 0, W, H];
     const sc = Math.min(1, 1280 / cr[2]); cv.width = Math.round(cr[2] * sc); cv.height = Math.round(cr[3] * sc);
     ctx.drawImage(v, cr[0], cr[1], cr[2], cr[3], 0, 0, cv.width, cv.height);
     const code = await detectCode(cv);
     busy = false;
-    if (code && camStream) { if (navigator.vibrate) navigator.vibrate(80); stopCam(); lookupCode(code); }
-  }, 250);
+    if (!camStream) return;
+    if (code && code === last) { if (navigator.vibrate) navigator.vibrate(80); stopCam(); lookupCode(code); return; }
+    if (code) last = code;
+    if (!hinted && Date.now() - t0 > 7000) { hinted = true; toast('Afaste um pouco o celular: de muito perto a câmera não foca.'); }
+  }, 200);
 }
 function stopCam() { clearInterval(camTimer); camTimer = null; if (camStream) camStream.getTracks().forEach((t) => t.stop()); camStream = null; if (S.reg.cam) { S.reg.cam = null; render(); } }
 async function scanPhoto(file) {
@@ -895,7 +902,7 @@ function vRegistrar() {
   if (r.mode === 'buscar') body = `<div class="col g10"><input class="search" id="q" placeholder="Alimento ou marca" value="${esc(r.q)}" autocomplete="off">
     ${r.results.length ? `<div class="card" style="padding:4px 16px">${r.results.map((f, i) => resRow(f, 'res', i)).join('')}</div>` : r.q ? '<span class="sm mut">Nada na TACO nem na base da família.</span>' : ''}
     ${r.q.length >= 3 ? `<span class="h3" style="margin-top:6px">Open Food Facts ${r.offLoading ? '<span class="spin" style="display:inline-block;width:14px;height:14px;vertical-align:middle"></span>' : ''}</span>${r.off.length ? `<div class="card" style="padding:4px 16px">${r.off.map((f, i) => resRow(f, 'off', i)).join('')}</div>` : r.offLoading ? '' : r.offErr ? '<span class="sm mut">O Open Food Facts não respondeu agora. Tente de novo em instantes.</span>' : '<span class="sm mut">Nenhum produto com tabela completa.</span>'}` : ''}</div>`;
-  if (r.mode === 'codigo') body = `<div class="col g10">${r.cam === 'scan' ? `<video id="cam" playsinline muted></video><span class="xs mut" style="text-align:center">Aponte para o código, a uns 15 cm, com boa luz.</span><button class="btn sec" data-act="camstop">Parar câmera</button>` : `<button class="btn" data-act="scan">Abrir câmera</button>`}
+  if (r.mode === 'codigo') body = `<div class="col g10">${r.cam === 'scan' ? `<div class="scanwrap"><video id="cam" playsinline muted></video><span class="scanbox"></span></div><span class="xs mut" style="text-align:center">Deixe o código dentro do retângulo, a uns 20 cm. De muito perto a câmera não foca.</span><button class="btn sec" data-act="camstop">Parar câmera</button>` : `<button class="btn" data-act="scan">Abrir câmera</button>`}
     <label class="btn sec" style="display:flex;align-items:center;justify-content:center;gap:8px">${I.code} Foto do código (galeria)<input type="file" accept="image/*" data-act-change="barphoto" style="display:none"></label>
     <div class="row g8"><input class="search" id="code" inputmode="numeric" placeholder="Ou digite o código de barras" value="${esc(r.manualCode)}"><button class="btn" data-act="codego" style="min-width:76px">Buscar</button></div>
     <span class="xs mut">Procura na base da família e no Open Food Facts. Se não achar, você fotografa a tabela nutricional e o produto fica salvo para todos.</span></div>`;
@@ -936,6 +943,7 @@ function vLabel() {
   const calc = (+L.per.c || 0) * 4 + (+L.per.p || 0) * 4 + (+L.per.f || 0) * 9;
   const okC = L.per.kcal && Math.abs(calc - L.per.kcal) / L.per.kcal <= 0.15;
   return `<div class="col g12">
+    ${S.reg.camKilled ? alertHtml(['a-w', 'O Android fechou o Prato enquanto a câmera estava aberta', 'Isso acontece quando falta memória no celular. Tire a foto da tabela com o app de câmera normal e depois toque em “Escolher foto da galeria”.']) : ''}
     <label class="btn" style="display:flex;align-items:center;justify-content:center;gap:8px">${I.label} Fotografar tabela nutricional<input type="file" accept="image/*" capture="environment" data-act-change="ocr" style="display:none"></label>
     <label class="btn sec" style="display:flex;align-items:center;justify-content:center">Escolher foto da galeria<input type="file" accept="image/*" data-act-change="ocr" style="display:none"></label>
     <span class="xs mut" style="line-height:1.45">Dica: fotografe só a tabela, reta, sem reflexo, ocupando a tela toda.</span>
@@ -1187,6 +1195,16 @@ const A = {
   login: async () => { try { await signInWithPopup(fb.auth, new GoogleAuthProvider()); } catch (e) { toast('Não foi possível entrar: ' + (e.code || e.message)); } },
   logout: async () => { await signOut(fb.auth); location.href = location.pathname; }
 };
+// Ao abrir o app de câmera, o Android pode fechar o Prato para liberar memória.
+// Antes de sair, liberamos o leitor de texto e marcamos a tela; se o app reabrir, voltamos para ela.
+const PENDKEY = 'prato_cam_pendente';
+document.addEventListener('click', (ev) => {
+  const f = ev.target;
+  if (f.matches && f.matches('input[type=file][data-act-change="ocr"]')) {
+    try { sessionStorage.setItem(PENDKEY, JSON.stringify({ t: Date.now(), meal: S.reg.meal, date: S.reg.date, cam: f.hasAttribute('capture') })); } catch (e) {}
+    if (ocrWorker) { try { ocrWorker.terminate(); } catch (e) {} ocrWorker = null; }
+  }
+}, true);
 document.addEventListener('click', (ev) => {
   const el = ev.target.closest('[data-act]'); if (!el) return;
   const fn = A[el.dataset.act]; if (fn) { if (el.tagName === 'BUTTON' || el.tagName === 'A') ev.preventDefault(); fn(el, ev); }
@@ -1215,6 +1233,7 @@ document.addEventListener('change', async (ev) => {
   if (el.dataset.dalt) { const x = S.reg.draft.find((d) => d.id === el.dataset.dalt); const nf2 = x.alts[+el.value]; if (!!nf2.uo !== !!x.food.uo) x.grams = Math.round(unitGrams(nf2)); x.food = nf2; render(); return; }
   if (el.dataset.rf === 'meal') { S.reg.meal = el.value; return; }
   if (el.dataset.rf === 'date') { S.reg.date = el.value || today(); await ensureDay(S.reg.date); render(); return; }
+  if (el.dataset.actChange === 'ocr') { try { sessionStorage.removeItem(PENDKEY); } catch (e) {} }
   if (el.dataset.actChange === 'ocr' && el.files[0]) { const f = el.files[0]; el.value = ''; readLabel(f); return; }
   if (el.dataset.actChange === 'barphoto' && el.files[0]) { const f = el.files[0]; el.value = ''; scanPhoto(f); return; }
 });
@@ -1251,6 +1270,13 @@ async function start() {
       loadMembers();
       maybeAutoAdjust();
       if (location.hash === '#peso') { S.sheet = { type: 'weight', date: today(), kg: curWeight() }; history.replaceState(null, '', location.pathname); }
+      try {
+        const p = JSON.parse(sessionStorage.getItem(PENDKEY) || 'null'); sessionStorage.removeItem(PENDKEY);
+        if (p && Date.now() - p.t < 15 * 60000) {
+          S.view = 'registrar'; S.reg.mode = 'rotulo'; if (p.meal) S.reg.meal = p.meal; if (p.date) S.reg.date = p.date;
+          if (p.cam) S.reg.camKilled = true;
+        }
+      } catch (e) {}
       render();
     } catch (e) { console.error(e); S.loading = false; gate = null; $app.innerHTML = '<div class="center"><span class="h2">Erro ao carregar</span><span class="sm mut">' + esc(e.message) + '</span><button class="btn" data-act="reload">Tentar de novo</button></div>'; }
   });
