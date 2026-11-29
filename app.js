@@ -54,6 +54,8 @@ const FOODS = self.TACO.map(([id, name, kcal, p, c, f]) => ({ key: 't' + id, nam
 // A TACO não traz dados do leite de vaca líquido: média de rótulos brasileiros (por 100 ml)
 FOODS.push({ key: 'x1', name: 'Leite de vaca integral (média de rótulos)', per: { kcal: 59, p: 3.1, c: 4.6, f: 3.1 }, src: 'Média de rótulos', n: norm('leite de vaca integral media rotulos') });
 FOODS.push({ key: 'x2', name: 'Leite de vaca desnatado (média de rótulos)', per: { kcal: 33, p: 3.1, c: 4.7, f: 0.2 }, src: 'Média de rótulos', n: norm('leite de vaca desnatado media rotulos') });
+// A TACO não tem pizza: média do IBGE (Tabela de Composição dos Alimentos Consumidos no Brasil, POF 2008-2009), por 100 g
+FOODS.push({ key: 'x3', name: 'Pizza (média IBGE)', per: { kcal: 281, p: 14.6, c: 29.8, f: 11.4 }, src: 'IBGE', n: norm('pizza media ibge') });
 const BYKEY = Object.fromEntries(FOODS.map((f) => [f.key, f]));
 const SYN = { mussarela: 'mozarela', mucarela: 'mozarela', muzarela: 'mozarela', mozzarella: 'mozarela', aipim: 'mandioca', macaxeira: 'mandioca', file: 'file', bife: 'bife', cha: 'cha' };
 const GENERIC = ['salada', 'porcao', 'prato', 'pedaco', 'fatia', 'copo', 'xicara', 'pote', 'unidade'];
@@ -71,7 +73,7 @@ const ALIAS = {
   'laranja': [214, 180], 'mamao': [226, 150], 'abacate': [163], 'salmao': [317], 'atum': [277], 'tapioca': [551], 'cuscuz': [533],
   'lentilha': [577], 'manteiga': [261, 5], 'mel': [507, 15], 'amendoim': [558], 'chocolate': [495], 'uva': [256], 'morango': [239],
   'melancia': [235], 'manga': [231, 200], 'abacaxi': [164], 'couve': [116], 'tofu': [584], 'lombo': [432], 'sardinha': [318],
-  'pepino': [142], 'leite': ['x1', 200], 'leite integral': ['x1', 200], 'leite desnatado': ['x2', 200], 'queijo mussarela': [463, 20], 'queijo mozarela': [463, 20], 'abobrinha': [72], 'milho': [45], 'mortadela': [424, 15], 'creme de leite': [447, 15], 'leite condensado': [453, 20]
+  'pepino': [142], 'pizza': ['x3', 110], 'fatia pizza': ['x3', 110], 'leite': ['x1', 200], 'leite integral': ['x1', 200], 'leite desnatado': ['x2', 200], 'queijo mussarela': [463, 20], 'queijo mozarela': [463, 20], 'abobrinha': [72], 'milho': [45], 'mortadela': [424, 15], 'creme de leite': [447, 15], 'leite condensado': [453, 20]
 };
 const ALIASN = Object.fromEntries(Object.entries(ALIAS).map(([k, v]) => [k.replace(/\b(de|do|da)\b/g, ' ').replace(/\s+/g, ' ').trim(), v]));
 const QUALS = new Set(['branco', 'branca', 'cozido', 'cozida', 'cozidos', 'grelhado', 'grelhada', 'assado', 'assada', 'cru', 'crua', 'frito', 'frita', 'refogado', 'refogada', 'temperado', 'temperada', 'caseiro', 'caseira', 'natural', 'fresco', 'fresca', 'normal', 'comum', 'pedaco', 'porcao', 'prato', 'salada', 'file']);
@@ -129,7 +131,7 @@ function parseFoods(text) {
   const chunks = t.split(/,|;|\n|\s+e\s+|\s+com\s+|\s+mais\s+|\s+\+\s+/).map((c) => c.trim()).filter(Boolean);
   const res = [];
   for (let c of chunks) {
-    let grams = null, est = false, count = null, unitG = null;
+    let grams = null, est = false, count = null, unitG = null, unitW = '';
     const mg = c.match(/(\d+(?:[.,]\d+)?)\s*(kg|quilos?|g|gr|grs|gramas?|ml|mls|mililitros?|l|litros?)\b/);
     if (mg) {
       const v = parseFloat(mg[1].replace(',', '.'));
@@ -140,7 +142,7 @@ function parseFoods(text) {
     } else {
       const mn = c.match(/(\d+(?:[.,]\d+)?|\b(?:um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|meio|meia)\b)/);
       if (mn) { count = NUMW[mn[1]] ?? parseFloat(mn[1].replace(',', '.')); c = c.replace(mn[0], ' '); }
-      for (const [re, g] of UNITS) { const mu = c.match(re); if (mu) { unitG = g; c = c.replace(mu[0], ' '); break; } }
+      for (const [re, g] of UNITS) { const mu = c.match(re); if (mu) { unitG = g; unitW = mu[0]; c = c.replace(mu[0], ' '); break; } }
       if (count != null && count >= 30 && unitG == null) { grams = count; count = null; } // "200 de feijão"
     }
     const name = c.replace(/\b(de|do|da|dos|das|gramas?|g)\b/g, ' ').replace(/\s+/g, ' ').trim();
@@ -154,7 +156,8 @@ function parseFoods(text) {
     }
     if (!alts.length) { res.push({ id: rid(), raw: name, alts: [], food: null, grams: grams || 100, est: grams == null, on: false }); continue; }
     const food = alts[0];
-    if (grams == null) { est = true; grams = Math.round((count ?? 1) * (unitG || unitGrams(food))); }
+    // "fatia", "pedaço" e "unidade" usam o tamanho próprio do alimento quando ele tem um (fatia de pizza ≠ fatia de pão)
+    if (grams == null) { est = true; const own = unitGrams(food); const hasOwn = own !== 100 || !!food.unit; const g = unitG != null && !(hasOwn && /fatia|pedaco|unidade|^un/.test(unitW)) ? (unitG || own) : own; grams = Math.round((count ?? 1) * g); }
     res.push({ id: rid(), raw: name, alts, food, grams, est, on: true });
   }
   return res;
@@ -1040,13 +1043,21 @@ function render() {
     html = v() + (S.view !== 'registrar' ? nav() : '') + vSheet();
   }
   if (S.toast) html += `<div class="toast" role="status">${esc(S.toast)}</div>`;
+  // reaproveita o campo em que a pessoa está digitando e o vídeo da câmera:
+  // trocar esses elementos interrompe o backspace segurado e faz o teclado perder letras
+  const tmp = document.createElement('div'); tmp.innerHTML = html;
   const cam = document.getElementById('cam');
-  if (cam && S.reg.cam && S.view === 'registrar') {
-    // mantém o vídeo vivo: só re-renderiza o resto
-    const holder = cam.parentNode; const tmp = document.createElement('div'); tmp.innerHTML = html;
-    const nv = tmp.querySelector('#cam'); if (nv) nv.replaceWith(cam);
-    $app.replaceChildren(...tmp.childNodes); void holder;
-  } else $app.innerHTML = html;
+  if (cam && S.reg.cam && S.view === 'registrar') { const nv = tmp.querySelector('#cam'); if (nv) nv.replaceWith(cam); }
+  let kept = false;
+  if (keep && ae && $app.contains(ae) && /^(INPUT|TEXTAREA)$/.test(ae.tagName)) {
+    const nv = tmp.querySelector(keep.sel);
+    if (nv && nv.tagName === ae.tagName && nv.type === ae.type) {
+      for (const a of ['placeholder', 'class', 'style', 'min', 'max', 'step']) { const v = nv.getAttribute(a); if (v == null) ae.removeAttribute(a); else if (ae.getAttribute(a) !== v) ae.setAttribute(a, v); }
+      nv.replaceWith(ae); kept = true;
+    }
+  }
+  $app.replaceChildren(...tmp.childNodes);
+  if (kept) { if (document.activeElement !== ae) ae.focus({ preventScroll: true }); keep = null; }
   if (keep) { const el = $app.querySelector(keep.sel); if (el && document.activeElement !== el) { el.focus(); try { if (keep.s != null) el.setSelectionRange(keep.s, keep.s); } catch (e) {} } }
 }
 
