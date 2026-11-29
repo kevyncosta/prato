@@ -1,5 +1,5 @@
 /* Service worker: funciona offline e recebe a notificação das 6h. */
-const CACHE = 'prato-v7';
+const CACHE = 'prato-v8';
 const ASSETS = ['./', './index.html', './app.js', './taco.js', './restaurantes.js', './config.js', './manifest.webmanifest', './icon-192.png', './badge-96.png'];
 
 importScripts('https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js');
