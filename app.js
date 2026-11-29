@@ -603,6 +603,39 @@ async function openCam(kind) {
     if (!hinted && Date.now() - t0 > 7000) { hinted = true; toast('Afaste um pouco o celular: de muito perto a câmera não foca.'); }
   }, 200);
 }
+// Foto da tabela sem sair do app: o Android não fecha o Prato porque a câmera é a do próprio app.
+// takePhoto() tira uma foto de verdade (resolução cheia, com foco automático), bem mais nítida que um quadro do vídeo.
+function camTrack() { return camStream && camStream.getVideoTracks()[0]; }
+async function camFocusAt(x, y) {
+  const t = camTrack(); if (!t || !t.getCapabilities) return false;
+  const caps = t.getCapabilities(), adv = {};
+  if (caps.focusMode && caps.focusMode.includes('single-shot')) adv.focusMode = 'single-shot';
+  if ('pointsOfInterest' in (t.getSettings() || {}) || caps.pointsOfInterest !== undefined) adv.pointsOfInterest = [{ x, y }];
+  if (!Object.keys(adv).length) return false;
+  try { await t.applyConstraints({ advanced: [adv] }); return true; } catch (e) { return false; }
+}
+async function snapLabel() {
+  const v = document.getElementById('cam'), t = camTrack();
+  if (!t || !v || S.reg.snapping) return;
+  S.reg.snapping = true; render();
+  let blob = null;
+  try {
+    if (await camFocusAt(0.5, 0.5)) await new Promise((r) => setTimeout(r, 700));
+    if ('ImageCapture' in window) {
+      const ic = new ImageCapture(t); let opts = {};
+      try { const pc = await ic.getPhotoCapabilities(); if (pc.imageWidth && pc.imageWidth.max) { const w = Math.min(pc.imageWidth.max, 4032); opts = { imageWidth: w, imageHeight: Math.round(pc.imageHeight.max * w / pc.imageWidth.max) }; } } catch (e) {}
+      const tp = (o) => Promise.race([ic.takePhoto(o), new Promise((_, rj) => setTimeout(() => rj(new Error('timeout')), 6000))]);
+      try { blob = await tp(opts); } catch (e) { try { blob = await tp(); } catch (e2) { blob = null; } }
+    }
+  } catch (e) { blob = null; }
+  if (!blob && v.videoWidth) {
+    const cv = document.createElement('canvas'); cv.width = v.videoWidth; cv.height = v.videoHeight;
+    cv.getContext('2d').drawImage(v, 0, 0);
+    blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.95));
+  }
+  S.reg.snapping = false; stopCam();
+  if (blob) readLabel(blob); else { render(); toast('Não consegui tirar a foto. Tente de novo ou use a galeria.'); }
+}
 function stopCam() { clearInterval(camTimer); camTimer = null; if (camStream) camStream.getTracks().forEach((t) => t.stop()); camStream = null; if (S.reg.cam) { S.reg.cam = null; render(); } }
 async function scanPhoto(file) {
   toast('Lendo o código…');
@@ -944,9 +977,12 @@ function vLabel() {
   const okC = L.per.kcal && Math.abs(calc - L.per.kcal) / L.per.kcal <= 0.15;
   return `<div class="col g12">
     ${S.reg.camKilled ? alertHtml(['a-w', 'O Android fechou o Prato enquanto a câmera estava aberta', 'Isso acontece quando falta memória no celular. Tire a foto da tabela com o app de câmera normal e depois toque em “Escolher foto da galeria”.']) : ''}
-    <label class="btn" style="display:flex;align-items:center;justify-content:center;gap:8px">${I.label} Fotografar tabela nutricional<input type="file" accept="image/*" capture="environment" data-act-change="ocr" style="display:none"></label>
+    ${S.reg.cam === 'label' ? `<div class="scanwrap"><video id="cam" class="lab" playsinline muted data-act="camtap"></video></div>
+    <span class="xs mut" style="text-align:center;line-height:1.45">Segure a uns 20 cm, com a tabela reta e sem reflexo. Toque na imagem para focar.</span>
+    <div class="row g10"><button class="btn sec" data-act="camstop">Cancelar</button><button class="btn pri grow" data-act="snaplabel" ${S.reg.snapping ? 'disabled' : ''}>${S.reg.snapping ? '<span class="spin"></span> Focando…' : 'Tirar foto'}</button></div>`
+    : `<button class="btn" style="display:flex;align-items:center;justify-content:center;gap:8px" data-act="labelcam">${I.label} Fotografar tabela nutricional</button>
     <label class="btn sec" style="display:flex;align-items:center;justify-content:center">Escolher foto da galeria<input type="file" accept="image/*" data-act-change="ocr" style="display:none"></label>
-    <span class="xs mut" style="line-height:1.45">Dica: fotografe só a tabela, reta, sem reflexo, ocupando a tela toda.</span>
+    <span class="xs mut" style="line-height:1.45">Dica: fotografe só a tabela, reta, sem reflexo, ocupando a tela toda.</span>`}
     ${L.status === 'reading' ? `<div class="row g10 sm mut"><span class="spin"></span>Lendo o rótulo… ${L.progress ? nf(L.progress * 100) + '%' : ''}</div>` : ''}
     ${L.status === 'read' ? alertHtml([L.got === 4 && !L.kcalCalc ? 'a-b' : 'a-w', L.got === 4 ? 'Rótulo lido' : 'Li ' + L.got + ' de 4 valores', (L.got === 4 ? 'Valores por 100 g (base: ' + esc(L.basis) + '). ' : 'Complete os campos vazios olhando a embalagem. ') + (L.kcalCalc ? 'As calorias NÃO foram lidas: o número abaixo é só uma estimativa pelos macros. ' : '') + 'Confira cada número com a embalagem antes de salvar.']) : ''}
     ${L.raw ? `<details class="xs mut"><summary>Ver texto que o app leu</summary><pre style="white-space:pre-wrap;font-size:11px">${esc(L.raw)}</pre></details>` : ''}
@@ -1145,6 +1181,9 @@ const A = {
   resadd: (el) => { const f = S.reg.results[+el.dataset.i]; addDraft(f, unitGrams(f), true); toast(f.uo ? 'Adicionado à lista (1 unidade).' : 'Adicionado à lista. Ajuste as gramas.'); },
   offadd: (el) => { const f = S.reg.off[+el.dataset.i]; addDraft(f, f.serving || 100, true); toast('Adicionado à lista. Ajuste as gramas.'); },
   scan: () => openCam('scan'),
+  labelcam: () => openCam('label'),
+  snaplabel: () => snapLabel(),
+  camtap: (el, e) => { const r = el.getBoundingClientRect(); if (e && e.clientX != null) camFocusAt(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))).then((ok) => { if (ok) toast('Focando…'); }); },
   camstop: () => stopCam(),
   dclear: () => { S.reg.draft = []; S.reg.transcript = ''; render(); },
   codego: () => lookupCode(document.getElementById('code').value),
