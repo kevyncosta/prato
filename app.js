@@ -33,6 +33,7 @@ const ACT = {
 };
 const KCAL_PER_KG = 7700;
 const I = {
+  pen: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4"/></svg>',
   plus: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
   back: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>',
   home: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11 12 4l9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
@@ -81,7 +82,9 @@ const ALIAS = {
   'laranja': [214, 180], 'mamao': [226, 150], 'abacate': [163], 'salmao': [317], 'atum': [277], 'tapioca': [551], 'cuscuz': [533],
   'lentilha': [577], 'manteiga': [261, 5], 'mel': [507, 15], 'amendoim': [558], 'chocolate': [495], 'uva': [256], 'morango': [239],
   'melancia': [235], 'manga': [231, 200], 'abacaxi': [164], 'couve': [116], 'tofu': [584], 'lombo': [432], 'sardinha': [318],
-  'pepino': [142], 'pizza': ['x3', 110], 'fatia pizza': ['x3', 110], 'leite': ['x1', 200], 'leite integral': ['x1', 200], 'leite desnatado': ['x2', 200], 'queijo mussarela': [463, 20], 'queijo mozarela': [463, 20], 'abobrinha': [72], 'milho': [45], 'mortadela': [424, 15], 'creme de leite': [447, 15], 'leite condensado': [453, 20]
+  'pepino': [142], 'pizza': ['x3', 110], 'fatia pizza': ['x3', 110], 'leite': ['x1', 200], 'leite integral': ['x1', 200], 'leite desnatado': ['x2', 200], 'queijo mussarela': [463, 20], 'queijo mozarela': [463, 20], 'abobrinha': [72], 'milho': [45], 'mortadela': [424, 15], 'creme de leite': [447, 15], 'leite condensado': [453, 20],
+  'carne': [377], 'carne bovina': [377], 'carne de boi': [377], 'carne de gado': [377], 'carne vermelha': [377], 'bife': [377, 100], 'bife de patinho': [377, 100],
+  'alcatra': [370], 'picanha': [381], 'contra file': [346], 'file mignon': [358], 'maminha': [368], 'fraldinha': [361], 'costela': [347], 'cupim': [353], 'musculo': [371], 'lagarto': [363], 'coxao mole': [351]
 };
 const ALIASN = Object.fromEntries(Object.entries(ALIAS).map(([k, v]) => [k.replace(/\b(de|do|da)\b/g, ' ').replace(/\s+/g, ' ').trim(), v]));
 const QUALS = new Set(['branco', 'branca', 'cozido', 'cozida', 'cozidos', 'grelhado', 'grelhada', 'assado', 'assada', 'cru', 'crua', 'frito', 'frita', 'refogado', 'refogada', 'temperado', 'temperada', 'caseiro', 'caseira', 'natural', 'fresco', 'fresca', 'normal', 'comum', 'pedaco', 'porcao', 'prato', 'salada', 'file']);
@@ -92,6 +95,8 @@ const UNITS = [
 const NUMW = { um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9, dez: 10, meio: 0.5, meia: 0.5 };
 
 function sharedFoods() { return S.shared; }
+// Na receita os ingredientes são pesados crus: a busca prefere as versões cruas.
+let rawCtx = false;
 function searchLocal(q, limit = 8) {
   const nq = norm(q).replace(/\b(de|do|da|dos|das|com|sem|o|a|um|uma|e)\b/g, ' ').replace(/\s+/g, ' ').trim();
   if (!nq) return [];
@@ -105,7 +110,11 @@ function searchLocal(q, limit = 8) {
   for (let n = toks.length; n >= 1; n--) {
     const a = ALIASN[raw.slice(0, n).join(' ')] || ALIASN[toks.slice(0, n).join(' ')];
     const ak = a && (typeof a[0] === 'string' ? a[0] : 't' + a[0]);
-    if (ak && BYKEY[ak]) { out.set(ak, { ...BYKEY[ak], unit: a[1], score: n === toks.length ? 1000 : n * 10 + 6 }); break; }
+    if (ak && BYKEY[ak]) {
+      let fk = BYKEY[ak];
+      if (rawCtx && /cozid|grelhad|assad|frit/.test(fk.name)) { const rn = fk.name.replace(/\b(cozid|grelhad|assad|frit)([oa])s?\b/i, (m, w, g) => (g === 'a' ? 'crua' : 'cru')); fk = FOODS.find((f) => f.name === rn) || fk; }
+      out.set(fk.key, { ...fk, unit: a[1], score: n === toks.length ? 1000 : n * 10 + 6 }); break;
+    }
   }
   const wantRaw = toks.includes('cru') || toks.includes('crua');
   let cands = [];
@@ -119,7 +128,7 @@ function searchLocal(q, limit = 8) {
     });
     if (!m) continue;
     if (words[0] === head) sc += 5;
-    if (!wantRaw && /cozid|grelhad|assad/.test(f.n)) sc += 3;
+    if (rawCtx) { if (/\bcrua?s?\b/.test(f.n)) sc += 3; } else if (!wantRaw && /cozid|grelhad|assad/.test(f.n)) sc += 3;
     if (f.ct) sc += toks.some((t) => f.ct.includes(t)) ? 8 : -8; else if (f.src !== 'TACO') sc += 4;
     sc -= f.n.length / 30;
     cands.push({ f, sc, headHit, m });
@@ -134,11 +143,23 @@ function unitGrams(food) {
   for (const v of Object.values(ALIAS)) if (v[1] && (typeof v[0] === 'string' ? v[0] : 't' + v[0]) === food.key) return v[1];
   return 100;
 }
+// A fala costuma vir sem vírgulas: "160 g de arroz 200 g de feijão 150 g de carne".
+// Se um trecho tem mais de uma quantidade, separamos em um item por quantidade.
+function splitQty(c) {
+  const re = /\d+(?:[.,]\d+)?(?:\s*(?:kg|quilos?|g|gr|grs|gramas?|ml|mls|mililitros?|l|litros?)\b|\s+(?=de\b))/g;
+  const ms = [...c.matchAll(re)];
+  if (ms.length < 2) return [c];
+  const out = []; let st = 0;
+  if (/^\d/.test(c)) { ms.slice(1).forEach((m) => { out.push(c.slice(st, m.index)); st = m.index; }); }
+  else { ms.slice(0, -1).forEach((m) => { const end = m.index + m[0].length; out.push(c.slice(st, end)); st = end; }); }
+  out.push(c.slice(st));
+  return out.map((x) => x.trim()).filter(Boolean);
+}
 // "160g de arroz, 200 de feijão e um filé de frango de uns 150 gramas"
 function parseFoods(text) {
   let t = norm(text)
     .replace(/\b(eu|hoje|comi|almocei|jantei|tomei|bebi|lanchei|merendei|no cafe da manha|de manha|no almoco|no jantar|no lanche|tambem|aproximadamente|cerca de|uns|umas|mais ou menos)\b/g, ' ');
-  const chunks = t.split(/,|;|\n|\s+e\s+|\s+com\s+|\s+mais\s+|\s+\+\s+/).map((c) => c.trim()).filter(Boolean);
+  const chunks = t.split(/,|;|\n|\s+e\s+|\s+com\s+|\s+mais\s+|\s+\+\s+/).map((c) => c.trim()).filter(Boolean).flatMap(splitQty);
   const res = [];
   for (let c of chunks) {
     let grams = null, est = false, count = null, unitG = null, unitW = '';
@@ -175,7 +196,7 @@ function parseFoods(text) {
 
 /* ---------- estado ---------- */
 const S = {
-  user: null, admin: false, member: null, profile: null, view: 'hoje', date: today(), days: {}, weights: {}, combos: [], shared: [],
+  user: null, admin: false, member: null, profile: null, view: 'hoje', date: today(), days: {}, weights: {}, combos: [], shared: [], recipes: [], rec: null,
   sheet: null, reg: { mode: 'voz', meal: defaultMeal(), date: today(), draft: [], text: '', transcript: '', q: '', results: [], off: [], offLoading: false, saveCombo: false, comboName: '', label: null, scanning: false, manualCode: '' },
   progWeek: weekStart(today()), histTab: 'comida', pending: [], membersAll: [], inviteLink: '', pdraft: null, toast: '', loading: true
 };
@@ -222,18 +243,20 @@ async function saveDay(d) {
 }
 async function loadData() {
   const from = addDays(today(), -84), to = addDays(today(), 30);
-  const [pSnap, dSnap, wSnap, cSnap, fSnap] = await Promise.all([
+  const [pSnap, dSnap, wSnap, cSnap, fSnap, rSnap] = await Promise.all([
     getDoc(uref()),
     getDocs(query(ucol('days'), where('date', '>=', from), where('date', '<=', to))),
     getDocs(query(ucol('weights'), where('date', '>=', addDays(today(), -180)))),
     getDocs(ucol('combos')),
-    getDocs(collection(fb.db, 'foods'))
+    getDocs(collection(fb.db, 'foods')),
+    getDocs(ucol('receitas')).catch(() => ({ docs: [] }))
   ]);
+  S.recipes = rSnap.docs.map((s) => ({ id: s.id, ...s.data() }));
   S.profile = pSnap.exists() ? pSnap.data() : null;
   dSnap.forEach((s) => { S.days[s.id] = s.data().entries || []; });
   wSnap.forEach((s) => { S.weights[s.id] = s.data().kg; });
   S.combos = cSnap.docs.map((s) => ({ id: s.id, ...s.data() }));
-  S.shared = fSnap.docs.map((s) => { const x = s.data(); const name = x.name + (x.brand ? ' · ' + x.brand : ''); return { key: 'f' + s.id, id: s.id, name, per: x.per, src: 'Base da família', barcode: x.barcode || '', serving: x.serving || null, n: norm(name) }; });
+  S.shared = fSnap.docs.filter((s) => s.data().src !== RECDEL).map((s) => { const x = s.data(); const name = x.name + (x.brand ? ' · ' + x.brand : ''); return { key: 'f' + s.id, id: s.id, name, per: x.per, src: x.src === 'Receita' ? 'Receita' : 'Base da família', barcode: x.barcode || '', serving: x.serving || null, n: norm(name) }; });
 }
 async function ensureDay(d) {
   if (S.days[d]) return;
@@ -707,6 +730,58 @@ async function lookupCode(code) {
   toast(p ? 'Achei o produto, mas a tabela está incompleta. Fotografe a tabela nutricional.' : 'Esse código não está nas bases públicas. Fotografe a tabela nutricional; ele fica salvo para a família.');
   render();
 }
+/* ---------- receitas ----------
+   Soma os ingredientes (pesados crus), divide pelo peso da receita pronta e vira um alimento "por 100 g".
+   A receita completa fica com quem criou (para editar); o alimento resultante vai para a base da família. */
+const RECDEL = 'Receita apagada';
+const r1 = (x) => Math.round(x * 10) / 10;
+function recTotals(R) {
+  const tot = sumE(R.items);
+  const raw = R.items.filter((x) => !x.uo).reduce((a, x) => a + (+x.grams || 0), 0);
+  const total = +R.total || 0;
+  const per = total > 0 ? { kcal: Math.round(tot.kcal * 100 / total), p: r1(tot.p * 100 / total), c: r1(tot.c * 100 / total), f: r1(tot.f * 100 / total) } : null;
+  return { tot, raw, total, per };
+}
+function newRec(r) {
+  S.rec = r ? { id: r.id, name: r.name, items: r.items.map((x) => ({ ...x, id: rid() })), total: r.total || '', portion: r.portion || '', nport: '', q: '', results: [], off: [], offLoading: false, text: '', confirmDel: false }
+    : { id: null, name: '', items: [], total: '', portion: '', nport: '', q: '', results: [], off: [], offLoading: false, text: '', confirmDel: false };
+  go('receita');
+}
+function recAdd(f, grams) {
+  S.rec.items.push({ id: rid(), name: f.name, per: { kcal: +f.per.kcal || 0, p: +f.per.p || 0, c: +f.per.c || 0, f: +f.per.f || 0 }, src: f.src || 'TACO', grams: Math.round(grams), ...(f.uo ? { uo: true } : {}) });
+  S.rec.q = ''; S.rec.results = []; S.rec.off = []; S.rec.offLoading = false; clearTimeout(qTimer);
+  render();
+  setTimeout(() => { const els = $app.querySelectorAll('[data-rg]'); const el = els[els.length - 1]; if (el) { el.focus(); el.select(); } }, 60);
+}
+async function recSave() {
+  const R = S.rec, name = (R.name || '').trim(), { per, total } = recTotals(R);
+  if (!name) { toast('Dê um nome para a receita.'); return; }
+  if (!R.items.length) { toast('Adicione pelo menos um ingrediente.'); return; }
+  if (!per) { toast('Informe o peso da receita pronta.'); return; }
+  if (per.kcal > 1000 || per.p > 100 || per.c > 100 || per.f > 100) { toast('Os valores por 100 g ficaram impossíveis. Confira o peso final e as gramas dos ingredientes.'); return; }
+  const id = R.id || rid(), portion = +R.portion > 0 ? Math.round(+R.portion) : null;
+  const rec = { name, items: R.items.map(({ id: _, ...x }) => ({ ...x, grams: +x.grams || 0 })), total: Math.round(total), portion, at: Timestamp.now() };
+  const food = { name, brand: '', barcode: '', per, serving: portion, src: 'Receita', by: S.user.uid, at: Timestamp.now() };
+  try { await Promise.all([setDoc(uref('receitas', id), rec), setDoc(doc(fb.db, 'foods', 'r' + id), food)]); }
+  catch (e) { console.error(e); toast('Não consegui salvar. Verifique a internet e tente de novo.'); return; }
+  S.recipes = [...S.recipes.filter((x) => x.id !== id), { id, ...rec }];
+  const f = { key: 'fr' + id, id: 'r' + id, name, per, src: 'Receita', barcode: '', serving: portion, n: norm(name) };
+  S.shared = [...S.shared.filter((x) => x.id !== 'r' + id), f];
+  S.rec = null; go('registrar');
+  addDraft(f, portion || 200, !portion);
+  toast('Receita salva. Ajuste quanto você vai comer e confirme.');
+}
+async function recDelete() {
+  const R = S.rec; if (!R || !R.id) return;
+  const sf = S.shared.find((x) => x.id === 'r' + R.id);
+  try {
+    await deleteDoc(uref('receitas', R.id));
+    // a base da família não permite apagar; marcamos o alimento como receita apagada e ele some da busca
+    if (sf) await setDoc(doc(fb.db, 'foods', 'r' + R.id), { name: sf.name, brand: '', barcode: '', per: sf.per, serving: sf.serving || null, src: RECDEL, by: S.user.uid, at: Timestamp.now() });
+  } catch (e) { console.error(e); toast('Não consegui apagar agora.'); return; }
+  S.recipes = S.recipes.filter((x) => x.id !== R.id); S.shared = S.shared.filter((x) => x.id !== 'r' + R.id);
+  S.rec = null; go('registrar'); toast('Receita apagada.');
+}
 function addDraft(food, grams, est = false) {
   S.reg.draft.push({ id: rid(), raw: food.name, alts: [food], food, grams: Math.round(grams), est, on: true });
   render();
@@ -989,12 +1064,59 @@ function vRegistrar() {
     ${isFuture(r.date) ? '<span class="badge" style="background:var(--bb);color:var(--bt)">planejamento</span>' : ''}</div>
     <div class="tabs5">${tab('voz', I.mic, 'Voz')}${tab('texto', I.text, 'Texto')}${tab('buscar', I.search, 'Buscar')}${tab('codigo', I.code, 'Código')}${tab('rotulo', I.label, 'Rótulo')}</div>
     ${S.combos.length ? `<div class="col g8"><span class="h3">Combinações salvas</span><div class="row g8" style="overflow-x:auto;padding-bottom:4px">${S.combos.map((c) => `<button class="card col g4" style="border:0;padding:10px 14px;flex-shrink:0;text-align:left;border-radius:14px" data-act="combo" data-id="${c.id}"><span class="b sm">${esc(c.name)}</span><span class="xs mut">${c.items.length} itens · ${nf(sumE(c.items).kcal)} kcal</span></button>`).join('')}</div></div>` : ''}
+    ${recStrip()}
     ${body}
     ${draft.length ? `<div class="row between" style="margin-top:4px"><span class="h2">Confira a lista</span><span class="row g8"><span class="sm mut b">${sel.length} ${sel.length === 1 ? 'item' : 'itens'}</span><button class="btn ghost" data-act="dclear" style="min-height:32px;padding:4px 6px">Limpar</button></span></div>
     <div class="card" style="padding:4px 16px">${draft.map((x) => draftRow(x)).join('')}</div>
     <div class="card col g8" style="background:var(--ink);color:#fff"><div class="row between"><span class="sm" style="color:#C9CDD2">Total</span><span style="font-size:22px;font-weight:800">${nf(tot.kcal)} kcal</span></div><span class="sm" style="color:#C9CDD2">${nf(tot.p)} P · ${nf(tot.c)} C · ${nf(tot.f)} G</span><span class="sm b" style="color:#7FD6A3">Depois disso: ${T.kcal - after.kcal - tot.kcal >= 0 ? 'restam ' + nf(T.kcal - after.kcal - tot.kcal) + ' kcal' : 'passa ' + nf(after.kcal + tot.kcal - T.kcal) + ' kcal'} · proteína ${nf(after.p + tot.p)}/${nf(T.prot)} g</span></div>
     <div class="card row between g12"><span class="col g4 grow"><span class="b sm">Salvar como combinação</span>${r.saveCombo ? `<input class="search" style="padding:9px 10px;font-size:14px" data-rf="comboName" placeholder="Nome, ex.: Meu café de sempre" value="${esc(r.comboName)}">` : '<span class="xs mut">Para registrar tudo com um toque depois</span>'}</span><button class="toggle ${r.saveCombo ? 'on' : ''}" data-act="savecombo" aria-label="Salvar como combinação" aria-pressed="${r.saveCombo}"><i></i></button></div>
     <div class="row g10">${r.mode === 'voz' ? `<button class="btn sec grow" data-act="voice">Falar mais</button>` : ''}<button class="btn pri grow" data-act="confirm" ${sel.length ? '' : 'disabled'}>${isFuture(r.date) ? 'Planejar' : 'Confirmar'} ${sel.length} ${sel.length === 1 ? 'item' : 'itens'}</button></div>` : ''}
+  </div>`;
+}
+function recStrip() {
+  const recs = S.shared.filter((f) => f.src === 'Receita').sort((a, b) => a.name.localeCompare(b.name));
+  return `<div class="col g8"><div class="row between"><span class="h3">Receitas</span><button class="btn ghost" data-act="recnew" style="min-height:32px;padding:4px 6px">+ Nova receita</button></div>
+    ${recs.length ? `<div class="row g8" style="overflow-x:auto;padding-bottom:4px">${recs.map((f) => { const own = S.recipes.find((r) => 'r' + r.id === f.id);
+      return `<div class="card row g4" style="padding:0;flex-shrink:0;border-radius:14px;align-items:stretch"><button class="col g4" style="border:0;background:none;padding:10px 4px 10px 14px;text-align:left" data-act="recadd" data-id="${esc(f.id)}"><span class="b sm">${esc(f.name)}</span><span class="xs mut">${nf(f.per.kcal)} kcal/100 g${f.serving ? ' · porção ' + nf(f.serving) + ' g' : ''}</span></button>${own ? `<button class="icon" style="background:none;width:38px;height:auto;border-radius:0 14px 14px 0" data-act="recedit" data-id="${esc(own.id)}" aria-label="Editar ${esc(f.name)}">${I.pen}</button>` : '<span style="width:10px"></span>'}</div>`; }).join('')}</div>`
+    : '<span class="xs mut" style="line-height:1.45">Cadastre uma receita inteira (sopa, molho, nhoque…) e registre só a porção que comer.</span>'}</div>`;
+}
+function vReceita() {
+  const R = S.rec; if (!R) return vRegistrar();
+  const { tot, raw, total, per } = recTotals(R);
+  const pt = per && +R.portion > 0 ? { kcal: per.kcal * R.portion / 100, p: per.p * R.portion / 100, c: per.c * R.portion / 100, f: per.f * R.portion / 100 } : null;
+  return `<div class="pad col g14" style="padding-bottom:40px">
+    <div class="row g12"><button class="icon" data-act="rback" aria-label="Voltar">${I.back}</button><span class="h1 grow" style="font-size:22px">${R.id ? 'Editar receita' : 'Nova receita'}</span></div>
+    <div class="card col g10"><label class="field"><span>Nome da receita</span><input data-rcf="name" value="${esc(R.name)}" placeholder="Ex.: Nhoque à bolonhesa"></label></div>
+    <div class="col g10"><span class="h2">1. Ingredientes</span>
+      <span class="xs mut" style="line-height:1.45">Pese cada ingrediente antes de cozinhar e adicione aqui.</span>
+      <input class="search" id="rq" placeholder="Buscar ingrediente (ex.: nhoque, patinho moído)" value="${esc(R.q)}" autocomplete="off">
+      ${R.results.length ? `<div class="card" style="padding:4px 16px">${R.results.map((f, i) => resRow(f, 'rres', i)).join('')}</div>` : R.q ? '<span class="sm mut">Nada na TACO nem na base da família.</span>' : ''}
+      ${R.q.length >= 3 ? `<span class="h3">Open Food Facts ${R.offLoading ? '<span class="spin" style="display:inline-block;width:14px;height:14px;vertical-align:middle"></span>' : ''}</span>${R.off.length ? `<div class="card" style="padding:4px 16px">${R.off.map((f, i) => resRow(f, 'roff', i)).join('')}</div>` : R.offLoading ? '' : '<span class="sm mut">Nenhum produto com tabela completa.</span>'}` : ''}
+      ${R.q ? '' : `<div class="row g8"><input class="search" id="rtxt" placeholder="Ou escreva: 500g nhoque, 400g carne moída" value="${esc(R.text)}"><button class="btn" data-act="rparse" style="min-width:76px;flex-shrink:0">Adicionar</button></div>`}
+      ${R.items.length ? `<div class="card" style="padding:4px 16px">${R.items.map((x) => `<div class="item" data-ak="${x.id}"><span class="grow col g4"><span class="b sm">${esc(x.name)}</span><span class="row g6"><span class="badge">${esc(x.src)}</span><span class="xs mut" data-rk="${x.id}">${nf(x.per.kcal * x.grams / 100)} kcal</span></span></span>
+        <span class="row g4"><input class="num" type="number" inputmode="decimal" step="${x.uo ? 0.5 : 1}" data-rg="${x.id}" value="${x.uo ? x.grams / 100 : x.grams}"><span class="xs mut b">${x.uo ? 'un.' : 'g'}</span></span>
+        <button class="icon" style="width:34px;height:34px;background:none;color:var(--rt)" data-act="rrm" data-id="${x.id}" aria-label="Remover ${esc(x.name)}">✕</button></div>`).join('')}</div>
+      <span class="sm mut b">${R.items.length} ${R.items.length === 1 ? 'ingrediente' : 'ingredientes'} · ${nf(raw)} g crus · ${nf(tot.kcal)} kcal no total</span>` : ''}
+    </div>
+    <div class="col g10"><span class="h2">2. Peso da receita pronta</span>
+      <div class="card col g10">
+        <label class="field"><span>Peso total pronto (g)</span><input type="number" inputmode="decimal" data-rcf="total" value="${esc(R.total)}" placeholder="Ex.: 1850"></label>
+        <span class="xs mut" style="line-height:1.45">Pese tudo depois de pronto: a água que evapora ou que o nhoque absorve muda o peso. Dica: pese a panela vazia antes e desconte.</span>
+        ${!R.total && raw > 0 ? `<button class="btn sm sec" data-act="rsum">Usar a soma dos ingredientes (${nf(raw)} g)</button>` : ''}
+      </div></div>
+    <div class="col g10"><span class="h2">3. Porção</span>
+      <div class="card col g10">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <label class="field"><span>Porção padrão (g)</span><input type="number" inputmode="decimal" data-rcf="portion" value="${esc(R.portion)}" placeholder="Opcional"></label>
+          <label class="field"><span>Ou: rende quantas porções?</span><input type="number" inputmode="numeric" data-rcf="nport" value="${esc(R.nport)}" placeholder="Ex.: 6"></label>
+        </div>
+        <span class="xs mut" style="line-height:1.45">Na hora de comer, você ajusta as gramas do seu prato.</span>
+      </div></div>
+    ${per ? `<div class="card col g8" style="background:var(--ink);color:#fff"><div class="row between"><span class="sm" style="color:#C9CDD2">A cada 100 g</span><span style="font-size:22px;font-weight:800">${nf(per.kcal)} kcal</span></div><span class="sm" style="color:#C9CDD2">${nf(per.p, 1)} P · ${nf(per.c, 1)} C · ${nf(per.f, 1)} G</span>${pt ? `<span class="sm b" style="color:#7FD6A3">Porção de ${nf(R.portion)} g: ${nf(pt.kcal)} kcal · ${nf(pt.p)} P · ${nf(pt.c)} C · ${nf(pt.f)} G</span>` : ''}</div>` : ''}
+    ${per && (per.kcal > 1000 || per.p > 100 || per.c > 100 || per.f > 100) ? alertHtml(['a-w', 'Confira o peso final', 'Os valores por 100 g ficaram impossíveis: o peso pronto parece pequeno demais para esses ingredientes.']) : ''}
+    <button class="btn pri" data-act="rsave">Salvar receita</button>
+    ${R.id ? `<button class="btn ghost" data-act="rdel" style="color:var(--rt)">${R.confirmDel ? 'Toque de novo para apagar a receita' : 'Apagar receita'}</button>` : ''}
+    <span class="xs mut" style="line-height:1.45;text-align:center">A receita aparece para toda a família. Só quem criou pode editar.</span>
   </div>`;
 }
 function resRow(f, kind, i) {
@@ -1090,14 +1212,14 @@ function vGate(kind) {
 let gate = null;
 function render() {
   const ae = document.activeElement; let keep = null;
-  if (ae && ae !== document.body) { for (const a of ['id', 'data-pf', 'data-lp', 'data-lf', 'data-dg', 'data-rf']) { const v = ae.getAttribute(a); if (v) { keep = { sel: a === 'id' ? '#' + v : '[' + a + '="' + v + '"]' }; try { keep.s = ae.selectionStart; } catch (e) {} break; } } }
+  if (ae && ae !== document.body) { for (const a of ['id', 'data-pf', 'data-lp', 'data-lf', 'data-dg', 'data-rf', 'data-rg', 'data-rcf']) { const v = ae.getAttribute(a); if (v) { keep = { sel: a === 'id' ? '#' + v : '[' + a + '="' + v + '"]' }; try { keep.s = ae.selectionStart; } catch (e) {} break; } } }
   let html;
   if (gate) html = vGate(gate);
   else if (S.loading) html = '<div class="center"><div class="spin"></div></div>';
   else if (!S.profile || !S.profile.age) html = vOnboarding();
   else {
-    const v = { hoje: vHoje, progresso: vProgresso, historico: vHistorico, perfil: vPerfil, registrar: vRegistrar }[S.view] || vHoje;
-    html = v() + (S.view !== 'registrar' ? nav() : '') + vSheet();
+    const v = { hoje: vHoje, progresso: vProgresso, historico: vHistorico, perfil: vPerfil, registrar: vRegistrar, receita: vReceita }[S.view] || vHoje;
+    html = v() + (S.view !== 'registrar' && S.view !== 'receita' ? nav() : '') + vSheet();
   }
   if (S.toast) html += `<div class="toast" role="status">${esc(S.toast)}</div>`;
   // reaproveita o campo em que a pessoa está digitando e o vídeo da câmera:
@@ -1238,6 +1360,17 @@ const A = {
   codego: () => lookupCode(document.getElementById('code').value),
   don: (el) => { const x = S.reg.draft.find((d) => d.id === el.dataset.id); x.on = !x.on; render(); },
   drm: (el) => { S.reg.draft = S.reg.draft.filter((d) => d.id !== el.dataset.id); render(); },
+  recnew: () => newRec(),
+  recedit: (el) => { const r = S.recipes.find((x) => x.id === el.dataset.id); if (r) newRec(r); },
+  recadd: (el) => { const f = S.shared.find((x) => x.id === el.dataset.id); if (!f) return; addDraft(f, f.serving || 200, !f.serving); toast(f.serving ? 'Porção adicionada. Ajuste as gramas se precisar.' : 'Adicionado à lista. Ajuste as gramas do seu prato.'); },
+  rback: () => { S.rec = null; go('registrar'); },
+  rresadd: (el) => { const f = S.rec.results[+el.dataset.i]; recAdd(f, f.uo ? 100 : unitGrams(f)); },
+  roffadd: (el) => { const f = S.rec.off[+el.dataset.i]; recAdd(f, f.serving || 100); },
+  rrm: (el) => { S.rec.items = S.rec.items.filter((x) => x.id !== el.dataset.id); render(); },
+  rparse: () => { const t = document.getElementById('rtxt').value; rawCtx = true; let r; try { r = parseFoods(t); } finally { rawCtx = false; } const ok = r.filter((x) => x.food); if (!ok.length) { toast('Não entendi nenhum ingrediente. Use a busca.'); return; } ok.forEach((x) => S.rec.items.push({ id: rid(), name: x.food.name, per: { kcal: +x.food.per.kcal || 0, p: +x.food.per.p || 0, c: +x.food.per.c || 0, f: +x.food.per.f || 0 }, src: x.food.src || 'TACO', grams: Math.round(x.grams), ...(x.food.uo ? { uo: true } : {}) })); S.rec.text = ''; render(); const miss = r.length - ok.length; toast(ok.length + (ok.length === 1 ? ' ingrediente adicionado' : ' ingredientes adicionados') + (miss ? '; ' + miss + ' não encontrado(s), use a busca' : '') + '. Confira as gramas.'); },
+  rsum: () => { S.rec.total = Math.round(recTotals(S.rec).raw); render(); },
+  rsave: () => recSave(),
+  rdel: () => { if (!S.rec.confirmDel) { S.rec.confirmDel = true; render(); return; } recDelete(); },
   savecombo: () => { S.reg.saveCombo = !S.reg.saveCombo; render(); },
   combo: (el) => { const c = S.combos.find((x) => x.id === el.dataset.id); c.items.forEach((it) => S.reg.draft.push({ id: rid(), raw: it.name, alts: [{ key: 'c' + rid(), name: it.name, per: it.per, src: it.src, uo: !!it.uo }], food: { key: 'c', name: it.name, per: it.per, src: it.src, uo: !!it.uo }, grams: it.grams, est: false, on: true })); render(); },
   confirm: async () => {
@@ -1309,6 +1442,16 @@ document.addEventListener('input', (ev) => {
     return;
   }
   if (el.id === 'txt') { S.reg.text = el.value; return; }
+  if (el.id === 'rq' && S.rec) {
+    const R = S.rec; R.q = el.value; rawCtx = true; R.results = searchLocal(el.value, 8); rawCtx = false; render();
+    clearTimeout(qTimer);
+    if (el.value.trim().length >= 3) { R.offLoading = true; qTimer = setTimeout(async () => { const q = R.q; try { const r = await offSearch(q); if (S.rec === R && q === R.q) R.off = r; } catch (e) { R.off = []; } R.offLoading = false; if (S.rec === R) render(); }, 900); }
+    else { R.off = []; R.offLoading = false; }
+    return;
+  }
+  if (el.id === 'rtxt' && S.rec) { S.rec.text = el.value; return; }
+  if (el.dataset.rg && S.rec) { const x = S.rec.items.find((d) => d.id === el.dataset.rg); if (!x) return; x.grams = Math.max(0, +el.value || 0) * (x.uo ? 100 : 1); const k = $app.querySelector('[data-rk="' + x.id + '"]'); if (k) k.textContent = nf(x.per.kcal * x.grams / 100) + ' kcal'; return; }
+  if (el.dataset.rcf && S.rec) { const k = el.dataset.rcf; S.rec[k] = k === 'name' ? el.value : (el.value === '' ? '' : +el.value); if (k === 'nport' && +el.value > 0 && +S.rec.total > 0) { S.rec.portion = Math.round(S.rec.total / +el.value); const pe = $app.querySelector('[data-rcf="portion"]'); if (pe) pe.value = S.rec.portion; } if (k === 'portion') S.rec.nport = ''; return; }
   if (el.id === 'code') { S.reg.manualCode = el.value; return; }
   if (el.dataset.dg) { const x = S.reg.draft.find((d) => d.id === el.dataset.dg); x.grams = Math.max(0, +el.value || 0) * (x.food && x.food.uo ? 100 : 1); x.est = false; const k = $app.querySelector('[data-dk="' + x.id + '"]'); if (k && x.food) k.textContent = nf(x.food.per.kcal * x.grams / 100) + ' kcal'; return; }
   if (el.dataset.rf === 'comboName') { S.reg.comboName = el.value; return; }
@@ -1318,7 +1461,7 @@ document.addEventListener('input', (ev) => {
 });
 document.addEventListener('change', async (ev) => {
   const el = ev.target;
-  if (el.dataset.dg || el.dataset.lp || el.dataset.lf || el.dataset.pf) { setTimeout(render, 0); return; }
+  if (el.dataset.dg || el.dataset.lp || el.dataset.lf || el.dataset.pf || el.dataset.rg || (el.dataset.rcf && el.dataset.rcf !== 'name')) { setTimeout(render, 0); return; }
   if (el.dataset.dalt) { const x = S.reg.draft.find((d) => d.id === el.dataset.dalt); const nf2 = x.alts[+el.value]; if (!!nf2.uo !== !!x.food.uo) x.grams = Math.round(unitGrams(nf2)); x.food = nf2; render(); return; }
   if (el.dataset.rf === 'meal') { S.reg.meal = el.value; return; }
   if (el.dataset.rf === 'date') { S.reg.date = el.value || today(); await ensureDay(S.reg.date); render(); return; }
