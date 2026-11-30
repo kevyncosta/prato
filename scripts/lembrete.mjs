@@ -9,6 +9,10 @@ const db = admin.firestore();
 const APP_URL = process.env.APP_URL || 'https://kevyncosta.github.io/prato/';
 
 const hoje = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+const hm = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
+const manual = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch';
+// Só faz sentido lembrar de manhã (pesagem em jejum). Fora da janela, não envia.
+if (!manual && (hm < '06:00' || hm > '09:30')) { console.log(`São ${hm} em Brasília: fora da janela 06:00–09:30, nada a fazer.`); process.exit(0); }
 
 const users = await db.collection('users').where('reminder', '==', true).get();
 let enviados = 0;
@@ -17,6 +21,9 @@ for (const u of users.docs) {
   if (!tokens.length) continue;
   const pesado = await db.doc(`users/${u.id}/weights/${hoje}`).get();
   if (pesado.exists) continue;
+  // o agendamento roda várias vezes por manhã: registro à parte (o app não mexe nele) para mandar só uma vez por dia
+  const marca = db.doc(`users/${u.id}/meta/lembrete`);
+  if (!manual && (await marca.get()).get('enviado') === hoje) continue;
   const nome = (u.get('name') || '').split(' ')[0];
   const res = await admin.messaging().sendEachForMulticast({
     tokens,
@@ -29,9 +36,10 @@ for (const u of users.docs) {
     webpush: { headers: { Urgency: 'high', TTL: String(4 * 3600) } }
   });
   enviados += res.successCount;
+  if (res.successCount) await marca.set({ enviado: hoje, em: admin.firestore.FieldValue.serverTimestamp() });
   const invalidos = res.responses
     .map((r, i) => (!r.success && ['messaging/registration-token-not-registered', 'messaging/invalid-registration-token'].includes(r.error?.code) ? tokens[i] : null))
     .filter(Boolean);
   if (invalidos.length) await u.ref.update({ fcmTokens: admin.firestore.FieldValue.arrayRemove(...invalidos) });
 }
-console.log(`Data ${hoje}: ${enviados} notificações enviadas.`);
+console.log(`Data ${hoje} ${hm}: ${enviados} notificações enviadas.`);
