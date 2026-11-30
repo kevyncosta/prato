@@ -2,9 +2,15 @@ name: Lembrete das 6h
 
 on:
   schedule:
-    # 09:00 UTC = 06:00 em Brasília. O GitHub pode atrasar alguns minutos.
-    - cron: '0 9 * * *'
+    # O agendamento do GitHub é "melhor esforço" e às vezes atrasa horas (já chegou às 18h).
+    # Por isso tentamos a cada 10 minutos entre 06:03 e 09:53 de Brasília (09–12 UTC), fora da hora cheia,
+    # e o script só envia uma vez por dia, entre 06:00 e 09:30. Se o GitHub atrasar além disso, não envia.
+    - cron: '3,13,23,33,43,53 9-12 * * *'
   workflow_dispatch: {}
+
+concurrency:
+  group: lembrete
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -27,10 +33,10 @@ jobs:
           node lembrete.mjs
       - name: Manter o agendamento ativo
         # O GitHub desliga tarefas agendadas após 60 dias sem commits.
-        # Uma vez por mês este passo faz um commit vazio para evitar isso.
+        # Se o último commit tem mais de 30 dias, este passo faz um commit vazio.
         if: github.event_name == 'schedule'
         run: |
-          if [ "$(date -u +%d)" = "01" ]; then
+          if [ $(( $(date +%s) - $(git log -1 --format=%ct) )) -gt 2592000 ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git commit --allow-empty -m "Manter lembrete ativo"
