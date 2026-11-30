@@ -1293,8 +1293,10 @@ function tween(el, from, to, suf) {
   const step = (t) => { const p = Math.min(1, (t - t0) / d), e = 1 - Math.pow(1 - p, 3); el.textContent = nf(from + (to - from) * e) + (suf || ''); if (p < 1 && el.isConnected) requestAnimationFrame(step); };
   requestAnimationFrame(step);
 }
+let mSwipe = false; // troca de dia pelo gesto: sem cascata de entrada, os números e o anel deslizam do dia anterior
 function motionPlay(o) {
-  const scene = sceneKey(), entering = scene !== o.scene, sheetType = S.sheet ? S.sheet.type : null;
+  const swiping = mSwipe; mSwipe = false;
+  const scene = sceneKey(), entering = scene !== o.scene && !swiping, sheetType = S.sheet ? S.sheet.type : null;
   mLast.scene = scene;
   if (reduceMotion() || !$app.animate) { mLast.sheet = sheetType; mLast.toast = S.toast; return; }
   // 1. troca de tela: o conteúdo sobe de leve, em cascata curta
@@ -1315,7 +1317,7 @@ function motionPlay(o) {
     if (from != null && from !== to && isFinite(from) && isFinite(to)) tween(el, from, to, el.dataset.asuf);
   });
   // 3. itens novos na lista aparecem suavemente
-  if (!entering) $app.querySelectorAll('[data-ak]').forEach((el) => {
+  if (!entering && !swiping) $app.querySelectorAll('[data-ak]').forEach((el) => {
     if (!o.k.has(el.dataset.ak)) el.animate([{ opacity: 0, transform: 'translateY(-6px)', background: 'var(--gl)' }, { opacity: 1, transform: 'none', background: 'transparent' }], { duration: 420, easing: EASE });
   });
   // 4. seleção desliza entre as opções (abas, dias, barra inferior)
@@ -1440,42 +1442,60 @@ const A = {
 // Ao abrir o app de câmera, o Android pode fechar o Prato para liberar memória.
 // Antes de sair, liberamos o leitor de texto e marcamos a tela; se o app reabrir, voltamos para ela.
 const PENDKEY = 'prato_cam_pendente';
-/* ---------- arrastar para o lado troca o dia (tela Hoje) ---------- */
-let sw = null;
-async function swipeDay(dir) {
-  const nd = addDays(S.date, dir);
-  S.date = nd; await ensureDay(nd); render();
-  const el = $app.firstElementChild;
-  if (el && !reduceMotion()) el.animate([{ transform: `translateX(${dir * 36}px)`, opacity: 0.35 }, { transform: 'none', opacity: 1 }], { duration: 220, easing: EASE });
+/* ---------- arrastar para o lado troca o dia (tela Hoje) ----------
+   O conteúdo acompanha o dedo; ao soltar, sai para o lado, o dia novo entra pelo outro lado
+   e o anel/números deslizam do dia anterior. Os dias vizinhos são carregados antes, para não travar. */
+let sw = null, swBusy = false;
+const swEl = () => $app.querySelector('.pad');
+function swSet(el, x) { el.style.transform = x ? `translate3d(${x}px,0,0)` : ''; }
+async function swipeDay(dir, from) {
+  swBusy = true;
+  const nd = addDays(S.date, dir), load = ensureDay(nd).catch(() => {});
+  let el = swEl(); const rm = reduceMotion();
+  if (el && !rm) {
+    const a = el.animate([{ transform: `translate3d(${from}px,0,0)`, opacity: 1 }, { transform: `translate3d(${-dir * 90}px,0,0)`, opacity: 0 }], { duration: 120, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' });
+    swSet(el, 0);
+    await Promise.all([a.finished.catch(() => {}), load]);
+  } else await load;
+  mSwipe = true; S.date = nd; render();
+  el = swEl();
+  if (el && !rm) el.animate([{ transform: `translate3d(${dir * 70}px,0,0)`, opacity: 0 }, { transform: 'translate3d(0,0,0)', opacity: 1 }], { duration: 230, easing: EASE });
   if (navigator.vibrate) navigator.vibrate(8);
+  swBusy = false;
+  ensureDay(addDays(nd, dir)).catch(() => {});
 }
 document.addEventListener('touchstart', (ev) => {
   sw = null;
-  if (S.view !== 'hoje' || S.sheet || gate || S.loading || ev.touches.length !== 1) return;
+  if (swBusy || S.view !== 'hoje' || S.sheet || gate || S.loading || ev.touches.length !== 1) return;
   const t = ev.touches[0];
   // perto da borda é o gesto de voltar do Android; campos e controles também ficam de fora
   if (t.clientX < 28 || t.clientX > window.innerWidth - 28) return;
   if (ev.target.closest('input,select,textarea,.sheet,[data-noswipe]')) return;
-  sw = { x: t.clientX, y: t.clientY, t: Date.now(), lock: null };
+  sw = { x: t.clientX, y: t.clientY, dx: 0, lock: null, raf: 0 };
+  ensureDay(addDays(S.date, 1)).catch(() => {}); ensureDay(addDays(S.date, -1)).catch(() => {});
 }, { passive: true });
 document.addEventListener('touchmove', (ev) => {
   if (!sw) return;
   const t = ev.touches[0], dx = t.clientX - sw.x, dy = t.clientY - sw.y;
-  if (sw.lock == null && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) sw.lock = Math.abs(dx) > Math.abs(dy) * 1.3 ? 'x' : 'y';
-  if (sw.lock !== 'x') return;
-  const el = $app.firstElementChild;
-  if (el && !reduceMotion()) { el.style.transition = 'none'; el.style.transform = `translateX(${dx * 0.35}px)`; el.style.opacity = String(1 - Math.min(0.4, Math.abs(dx) / 600)); }
+  if (sw.lock == null && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+    sw.lock = Math.abs(dx) > Math.abs(dy) * 1.3 ? 'x' : 'y';
+    if (sw.lock === 'x') { sw.base = dx; const el = swEl(); if (el) el.style.willChange = 'transform'; }
+  }
+  if (sw.lock !== 'x' || reduceMotion()) return;
+  sw.dx = (dx - Math.sign(dx) * 10) * 0.55;
+  if (!sw.raf) sw.raf = requestAnimationFrame(() => { if (!sw) return; sw.raf = 0; const el = swEl(); if (el) swSet(el, sw.dx); });
 }, { passive: true });
-document.addEventListener('touchend', (ev) => {
+function swEnd(ev, cancel) {
   if (!sw) return;
-  const s0 = sw; sw = null;
-  const t = ev.changedTouches[0], dx = t.clientX - s0.x, dy = t.clientY - s0.y;
-  const el = $app.firstElementChild;
-  const go2 = s0.lock === 'x' && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.3;
-  if (el) { el.style.transition = go2 ? '' : 'transform .18s ' + EASE + ', opacity .18s'; el.style.transform = ''; el.style.opacity = ''; }
-  if (go2) swipeDay(dx < 0 ? 1 : -1);
-}, { passive: true });
-document.addEventListener('touchcancel', () => { if (!sw) return; sw = null; const el = $app.firstElementChild; if (el) { el.style.transform = ''; el.style.opacity = ''; } }, { passive: true });
+  const s0 = sw; sw = null; if (s0.raf) cancelAnimationFrame(s0.raf);
+  const el = swEl(); if (el) el.style.willChange = '';
+  if (s0.lock !== 'x') return;
+  const t = ev.changedTouches && ev.changedTouches[0], dx = t ? t.clientX - s0.x : 0, dy = t ? t.clientY - s0.y : 0;
+  if (!cancel && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.3) { swipeDay(dx < 0 ? 1 : -1, s0.dx); return; }
+  if (el) { swSet(el, 0); if (s0.dx && !reduceMotion()) el.animate([{ transform: `translate3d(${s0.dx}px,0,0)` }, { transform: 'translate3d(0,0,0)' }], { duration: 200, easing: EASE }); }
+}
+document.addEventListener('touchend', (ev) => swEnd(ev, false), { passive: true });
+document.addEventListener('touchcancel', (ev) => swEnd(ev, true), { passive: true });
 
 document.addEventListener('click', (ev) => {
   const f = ev.target;
