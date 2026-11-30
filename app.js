@@ -13,7 +13,9 @@ const ymd = (d) => d.getFullYear() + '-' + z2(d.getMonth() + 1) + '-' + z2(d.get
 const pd = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
 const addDays = (s, n) => { const d = pd(s); d.setDate(d.getDate() + n); return ymd(d); };
 const today = () => ymd(new Date());
-const weekStart = (s) => { const d = pd(s); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return ymd(d); };
+const weekStart = (s) => { const d = pd(s); d.setDate(d.getDate() - d.getDay()); return ymd(d); }; // semana de domingo a sábado
+// a semana já começou na segunda; datas salvas antes da mudança contam como a mesma semana
+const sameWk = (a, b) => !!a && !!b && Math.abs(pd(a) - pd(b)) < 7 * 864e5;
 const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9.,%/\s-]/g, ' ').replace(/\s+/g, ' ').trim();
 const rid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 const WD = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'];
@@ -352,7 +354,7 @@ function suggestion() {
 }
 function pendingSuggestion() {
   const p = S.profile, s = suggestion();
-  if (!s || p.lastAdjustWeek === s.week || p.dismissWeek === s.week) return null;
+  if (!s || sameWk(p.lastAdjustWeek, s.week) || sameWk(p.dismissWeek, s.week)) return null;
   if (p.kcalMode !== 'manual' && p.autoAdjust) return null;
   return s;
 }
@@ -364,7 +366,7 @@ async function applySuggestion() {
 }
 async function maybeAutoAdjust() {
   const p = S.profile; if (!p || !p.autoAdjust || p.kcalMode === 'manual') return;
-  const t = trend(); if (!t || !t.enough || p.lastAdjustWeek === t.week) return;
+  const t = trend(); if (!t || !t.enough || sameWk(p.lastAdjustWeek, t.week)) return;
   let d = 0;
   if (p.goal === 'perder') d = t.status === 'devagar' ? -100 : t.status === 'rapido' ? 100 : 0;
   else if (p.goal === 'ganhar') d = t.status === 'devagar' ? 100 : t.status === 'rapido' ? -100 : 0;
@@ -1047,6 +1049,7 @@ function vRegistrar() {
   if (r.mode === 'texto') body = `<div class="col g10"><textarea id="txt" placeholder="160g de arroz, 200g de feijão, 1 ovo cozido">${esc(r.text)}</textarea><button class="btn" data-act="parse">Interpretar</button><span class="xs mut">Itens sem quantidade usam a porção padrão e ficam marcados para conferir.</span></div>`;
   if (r.mode === 'buscar') body = `<div class="col g10"><input class="search" id="q" placeholder="Alimento ou marca" value="${esc(r.q)}" autocomplete="off">
     ${r.results.length ? `<div class="card" style="padding:4px 16px">${r.results.map((f, i) => resRow(f, 'res', i)).join('')}</div>` : r.q ? '<span class="sm mut">Nada na TACO nem na base da família.</span>' : ''}
+    ${!r.q.trim() ? ((S.reg.recent = recentFoods()).length ? `<span class="h3" style="margin-top:6px">Últimos registrados</span><div class="card" style="padding:4px 16px">${S.reg.recent.map((f, i) => histRow(f, i)).join('')}</div>` : '') : ''}
     ${r.q.length >= 3 ? `<span class="h3" style="margin-top:6px">Open Food Facts ${r.offLoading ? '<span class="spin" style="display:inline-block;width:14px;height:14px;vertical-align:middle"></span>' : ''}</span>${r.off.length ? `<div class="card" style="padding:4px 16px">${r.off.map((f, i) => resRow(f, 'off', i)).join('')}</div>` : r.offLoading ? '' : r.offErr ? '<span class="sm mut">O Open Food Facts não respondeu agora. Tente de novo em instantes.</span>' : '<span class="sm mut">Nenhum produto com tabela completa.</span>'}` : ''}</div>`;
   if (r.mode === 'codigo') body = `<div class="col g10">${r.cam === 'scan' ? `<div class="scanwrap"><video id="cam" playsinline muted></video><span class="scanbox"></span></div><span class="xs mut" style="text-align:center">Deixe o código dentro do retângulo, a uns 20 cm. De muito perto a câmera não foca.</span><button class="btn sec" data-act="camstop">Parar câmera</button>` : `<button class="btn" data-act="scan">Abrir câmera</button>`}
     <label class="btn sec" style="display:flex;align-items:center;justify-content:center;gap:8px">${I.code} Foto do código (galeria)<input type="file" accept="image/*" data-act-change="barphoto" style="display:none"></label>
@@ -1118,6 +1121,23 @@ function vReceita() {
     ${R.id ? `<button class="btn ghost" data-act="rdel" style="color:var(--rt)">${R.confirmDel ? 'Toque de novo para apagar a receita' : 'Apagar receita'}</button>` : ''}
     <span class="xs mut" style="line-height:1.45;text-align:center">A receita aparece para toda a família. Só quem criou pode editar.</span>
   </div>`;
+}
+// os 10 últimos alimentos registrados (sem repetir), com a quantidade usada da última vez
+function recentFoods() {
+  const out = [], seen = new Set(), t = today();
+  for (const d of Object.keys(S.days).filter((k) => k <= t).sort().reverse()) {
+    const list = S.days[d] || [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const e = list[i]; if (!e || !e.per || e.planned) continue;
+      const k = norm(e.name); if (seen.has(k)) continue; seen.add(k);
+      out.push({ key: 'h' + k, name: e.name, per: e.per, src: e.src || 'TACO', ...(e.uo ? { uo: true } : {}), last: e.grams, n: k });
+      if (out.length >= 10) return out;
+    }
+  }
+  return out;
+}
+function histRow(f, i) {
+  return `<div class="item"><span class="grow col g4"><span class="b sm">${esc(f.name)}</span><span class="row g6"><span class="badge">${esc(f.src)}</span><span class="xs mut">última vez: ${f.uo ? nf(f.last / 100, 1) + ' un.' : nf(f.last) + ' g'} · ${nf(f.per.kcal * f.last / 100)} kcal</span></span></span><button class="icon" style="background:var(--g);color:#fff;width:40px;height:40px" data-act="histadd" data-i="${i}" aria-label="Adicionar ${esc(f.name)}">${I.plus}</button></div>`;
 }
 function resRow(f, kind, i) {
   return `<div class="item"><span class="grow col g4"><span class="b sm">${esc(f.name)}</span><span class="row g6"><span class="badge">${esc(f.src)}</span><span class="xs mut">${nf(f.per.kcal)} kcal · ${nf(f.per.p, 1)} P · ${nf(f.per.c, 1)} C · ${nf(f.per.f, 1)} G ${f.uo ? '/unidade' : '/100 g'}</span></span></span><button class="icon" style="background:var(--g);color:#fff;width:40px;height:40px" data-act="${kind}add" data-i="${i}" aria-label="Adicionar ${esc(f.name)}">${I.plus}</button></div>`;
@@ -1346,6 +1366,7 @@ const A = {
   mode: (el) => { if (S.reg.cam) stopCam(); S.reg.mode = el.dataset.m; render(); if (S.reg.mode === 'buscar') setTimeout(() => document.getElementById('q')?.focus(), 50); },
   voice: () => toggleVoice(),
   parse: () => { const t = document.getElementById('txt').value; S.reg.text = t; const r = parseFoods(t); if (!r.length) toast('Não entendi nenhum alimento.'); S.reg.draft.push(...r); render(); },
+  histadd: (el) => { const f = (S.reg.recent || [])[+el.dataset.i]; if (!f) return; addDraft(f, f.last, false); toast('Adicionado com a quantidade da última vez. Ajuste se precisar.'); },
   resadd: (el) => { const f = S.reg.results[+el.dataset.i]; addDraft(f, unitGrams(f), true); toast(f.uo ? 'Adicionado à lista (1 unidade).' : 'Adicionado à lista. Ajuste as gramas.'); },
   offadd: (el) => { const f = S.reg.off[+el.dataset.i]; addDraft(f, f.serving || 100, true); toast('Adicionado à lista. Ajuste as gramas.'); },
   scan: () => openCam('scan'),
@@ -1419,6 +1440,43 @@ const A = {
 // Ao abrir o app de câmera, o Android pode fechar o Prato para liberar memória.
 // Antes de sair, liberamos o leitor de texto e marcamos a tela; se o app reabrir, voltamos para ela.
 const PENDKEY = 'prato_cam_pendente';
+/* ---------- arrastar para o lado troca o dia (tela Hoje) ---------- */
+let sw = null;
+async function swipeDay(dir) {
+  const nd = addDays(S.date, dir);
+  S.date = nd; await ensureDay(nd); render();
+  const el = $app.firstElementChild;
+  if (el && !reduceMotion()) el.animate([{ transform: `translateX(${dir * 36}px)`, opacity: 0.35 }, { transform: 'none', opacity: 1 }], { duration: 220, easing: EASE });
+  if (navigator.vibrate) navigator.vibrate(8);
+}
+document.addEventListener('touchstart', (ev) => {
+  sw = null;
+  if (S.view !== 'hoje' || S.sheet || gate || S.loading || ev.touches.length !== 1) return;
+  const t = ev.touches[0];
+  // perto da borda é o gesto de voltar do Android; campos e controles também ficam de fora
+  if (t.clientX < 28 || t.clientX > window.innerWidth - 28) return;
+  if (ev.target.closest('input,select,textarea,.sheet,[data-noswipe]')) return;
+  sw = { x: t.clientX, y: t.clientY, t: Date.now(), lock: null };
+}, { passive: true });
+document.addEventListener('touchmove', (ev) => {
+  if (!sw) return;
+  const t = ev.touches[0], dx = t.clientX - sw.x, dy = t.clientY - sw.y;
+  if (sw.lock == null && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) sw.lock = Math.abs(dx) > Math.abs(dy) * 1.3 ? 'x' : 'y';
+  if (sw.lock !== 'x') return;
+  const el = $app.firstElementChild;
+  if (el && !reduceMotion()) { el.style.transition = 'none'; el.style.transform = `translateX(${dx * 0.35}px)`; el.style.opacity = String(1 - Math.min(0.4, Math.abs(dx) / 600)); }
+}, { passive: true });
+document.addEventListener('touchend', (ev) => {
+  if (!sw) return;
+  const s0 = sw; sw = null;
+  const t = ev.changedTouches[0], dx = t.clientX - s0.x, dy = t.clientY - s0.y;
+  const el = $app.firstElementChild;
+  const go2 = s0.lock === 'x' && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.3;
+  if (el) { el.style.transition = go2 ? '' : 'transform .18s ' + EASE + ', opacity .18s'; el.style.transform = ''; el.style.opacity = ''; }
+  if (go2) swipeDay(dx < 0 ? 1 : -1);
+}, { passive: true });
+document.addEventListener('touchcancel', () => { if (!sw) return; sw = null; const el = $app.firstElementChild; if (el) { el.style.transform = ''; el.style.opacity = ''; } }, { passive: true });
+
 document.addEventListener('click', (ev) => {
   const f = ev.target;
   if (f.matches && f.matches('input[type=file][data-act-change="ocr"]')) {
