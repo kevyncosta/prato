@@ -611,8 +611,8 @@ async function getRearStream(hi, devId) {
 }
 async function openCam(kind, devId) {
   stopCam(true);
-  try { camStream = await getRearStream(kind === 'label', devId); } catch (e) { S.reg.cam = null; render(); toast('Não consegui abrir a câmera. Libere a câmera para o site nas configurações do Chrome.'); return; }
-  if (kind === 'label') await setupLabelCam();
+  try { camStream = await getRearStream(true, devId); } catch (e) { S.reg.cam = null; render(); toast('Não consegui abrir a câmera. Libere a câmera para o site nas configurações do Chrome.'); return; }
+  await setupLabelCam(); // zoom, troca de lente e foco manual também no código de barras
   S.reg.cam = kind; render();
   if (kind === 'scan' && !nativeOk) getZx().catch(() => {});
   const v = document.getElementById('cam'); v.srcObject = camStream; await v.play().catch(() => {});
@@ -633,7 +633,7 @@ async function openCam(kind, devId) {
     if (!camStream) return;
     if (code && code === last) { if (navigator.vibrate) navigator.vibrate(80); stopCam(); lookupCode(code); return; }
     if (code) last = code;
-    if (!hinted && Date.now() - t0 > 7000) { hinted = true; toast('Afaste um pouco o celular: de muito perto a câmera não foca.'); }
+    if (!hinted && Date.now() - t0 > 7000) { hinted = true; toast('Afaste o celular e use o zoom, ou toque em Tirar foto.'); }
   }, 200);
 }
 // Foto da tabela sem sair do app: o Android não fecha o Prato porque a câmera é a do próprio app.
@@ -672,8 +672,33 @@ function sharpness(src, w, h) {
   return s2 / n - (s / n) ** 2;
 }
 async function snapLabel() {
+  const blob = await captureSharp(); if (blob === undefined) return;
+  stopCam();
+  if (blob) readLabel(blob); else { render(); toast('Não consegui tirar a foto. Tente de novo ou use a galeria.'); }
+}
+// código de barras por foto: mesma captura nítida da tabela; lê primeiro o retângulo-guia em resolução cheia
+async function snapCode() {
+  const blob = await captureSharp(); if (blob === undefined) return;
+  if (!camStream) return; // o leitor contínuo já achou o código enquanto a foto era tirada
+  stopCam();
+  if (!blob) { render(); toast('Não consegui tirar a foto. Tente de novo.'); return; }
+  try {
+    const bmp = await createImageBitmap(blob), W = bmp.width, H = bmp.height;
+    for (const cr of [[0.15, 0.3, 0.7, 0.4], [0.05, 0.2, 0.9, 0.6]]) {
+      const cw = W * cr[2], ch = H * cr[3], sc = Math.min(1, 1600 / cw), cv = document.createElement('canvas');
+      cv.width = Math.round(cw * sc); cv.height = Math.round(ch * sc);
+      cv.getContext('2d', { willReadFrequently: true }).drawImage(bmp, W * cr[0], H * cr[1], cw, ch, 0, 0, cv.width, cv.height);
+      const code = await detectCode(cv);
+      if (code) { if (bmp.close) bmp.close(); if (navigator.vibrate) navigator.vibrate(80); lookupCode(code); return; }
+    }
+    if (bmp.close) bmp.close();
+  } catch (e) {}
+  scanPhoto(blob);
+}
+// undefined = já estava capturando; null = falhou
+async function captureSharp() {
   const v = document.getElementById('cam'), t = camTrack();
-  if (!t || !v || S.reg.snapping) return;
+  if (!t || !v || S.reg.snapping) return undefined;
   S.reg.snapping = true; render();
   let blob = null, best = null, bestS = -1;
   const o = S.reg.camOpt || {};
@@ -697,8 +722,8 @@ async function snapLabel() {
   // compara a foto com o melhor quadro do vídeo e usa a mais nítida
   if (blob && best) { try { const bm = await createImageBitmap(blob); const ps = sharpness(bm, bm.width, bm.height); if (bm.close) bm.close(); if (ps >= bestS * 0.8) best = null; } catch (e) { best = null; } }
   if (best) { const b2 = await new Promise((r) => best.toBlob(r, 'image/jpeg', 0.95)); if (b2) blob = b2; }
-  S.reg.snapping = false; stopCam();
-  if (blob) readLabel(blob); else { render(); toast('Não consegui tirar a foto. Tente de novo ou use a galeria.'); }
+  S.reg.snapping = false;
+  return blob || null;
 }
 function stopCam(keep) { clearInterval(camTimer); camTimer = null; if (camStream) camStream.getTracks().forEach((t) => t.stop()); camStream = null; if (S.reg.cam && !keep) { S.reg.cam = null; render(); } }
 async function scanPhoto(file) {
@@ -1052,7 +1077,10 @@ function vRegistrar() {
     ${r.results.length ? `<div class="card" style="padding:4px 16px">${r.results.map((f, i) => resRow(f, 'res', i)).join('')}</div>` : r.q ? '<span class="sm mut">Nada na TACO nem na base da família.</span>' : ''}
     ${!r.q.trim() ? ((S.reg.recent = recentFoods()).length ? `<span class="h3" style="margin-top:6px">Últimos registrados</span><div class="card" style="padding:4px 16px">${S.reg.recent.map((f, i) => histRow(f, i)).join('')}</div>` : '') : ''}
     ${r.q.length >= 3 ? `<span class="h3" style="margin-top:6px">Open Food Facts ${r.offLoading ? '<span class="spin" style="display:inline-block;width:14px;height:14px;vertical-align:middle"></span>' : ''}</span>${r.off.length ? `<div class="card" style="padding:4px 16px">${r.off.map((f, i) => resRow(f, 'off', i)).join('')}</div>` : r.offLoading ? '' : r.offErr ? '<span class="sm mut">O Open Food Facts não respondeu agora. Tente de novo em instantes.</span>' : '<span class="sm mut">Nenhum produto com tabela completa.</span>'}` : ''}</div>`;
-  if (r.mode === 'codigo') body = `<div class="col g10">${r.cam === 'scan' ? `<div class="scanwrap"><video id="cam" playsinline muted></video><span class="scanbox"></span></div><span class="xs mut" style="text-align:center">Deixe o código dentro do retângulo, a uns 20 cm. De muito perto a câmera não foca.</span><button class="btn sec" data-act="camstop">Parar câmera</button>` : `<button class="btn" data-act="scan">Abrir câmera</button>`}
+  if (r.mode === 'codigo') body = `<div class="col g10">${r.cam === 'scan' ? `<div class="scanwrap"><video id="cam" class="lab" playsinline muted data-act="camtap"></video><span class="scanbox"></span></div>
+    ${camCtl()}
+    <span class="xs mut" style="text-align:center;line-height:1.45">Afaste o celular (uns 30 cm) e use o zoom para o código encher o retângulo: de perto a câmera não foca. Toque na imagem para focar. Ele lê sozinho; se demorar, tire uma foto.</span>
+    <div class="row g10"><button class="btn sec" data-act="camstop">Parar</button><button class="btn pri grow" data-act="snapcode" ${S.reg.snapping ? 'disabled' : ''}>${S.reg.snapping ? '<span class="spin"></span> Focando…' : 'Tirar foto'}</button></div>` : `<button class="btn" data-act="scan">Abrir câmera</button>`}
     <label class="btn sec" style="display:flex;align-items:center;justify-content:center;gap:8px">${I.code} Foto do código (galeria)<input type="file" accept="image/*" data-act-change="barphoto" style="display:none"></label>
     <div class="row g8"><input class="search" id="code" inputmode="numeric" placeholder="Ou digite o código de barras" value="${esc(r.manualCode)}"><button class="btn" data-act="codego" style="min-width:76px">Buscar</button></div>
     <span class="xs mut">Procura na base da família e no Open Food Facts. Se não achar, você fotografa a tabela nutricional e o produto fica salvo para todos.</span></div>`;
@@ -1377,9 +1405,10 @@ const A = {
   scan: () => openCam('scan'),
   labelcam: () => openCam('label'),
   camzoom: async (el) => { const o = S.reg.camOpt, t = camTrack(), z = +el.dataset.z; if (!o || !t) return; try { await t.applyConstraints({ advanced: [{ zoom: z }] }); o.zoom = z; } catch (e) {} render(); },
-  camlens: () => { const o = S.reg.camOpt; if (!o || o.lenses.length < 2) return; const i = (o.lenses.indexOf(o.cur) + 1) % o.lenses.length; openCam('label', o.lenses[i]); },
+  camlens: () => { const o = S.reg.camOpt; if (!o || o.lenses.length < 2) return; const i = (o.lenses.indexOf(o.cur) + 1) % o.lenses.length; openCam(S.reg.cam || 'label', o.lenses[i]); },
   camauto: async () => { const o = S.reg.camOpt, t = camTrack(); if (!o || !o.focus || !t) return; o.focus.val = null; try { await t.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {} render(); },
   snaplabel: () => snapLabel(),
+  snapcode: () => snapCode(),
   camtap: (el, e) => { const r = el.getBoundingClientRect(); if (e && e.clientX != null) camFocusAt(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))).then((ok) => { if (ok) toast('Focando…'); }); },
   camstop: () => stopCam(),
   dclear: () => { S.reg.draft = []; S.reg.transcript = ''; render(); },
