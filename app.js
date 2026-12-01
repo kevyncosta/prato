@@ -35,6 +35,7 @@ const ACT = {
 };
 const KCAL_PER_KG = 7700;
 const I = {
+  trash: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>',
   pen: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4"/></svg>',
   plus: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
   back: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>',
@@ -840,7 +841,7 @@ function vHoje() {
   const meals = MEALS.map(([k, l]) => {
     const list = all.filter((e) => e.meal === k); const s = sumE(list.filter((e) => fut || !e.planned));
     return `<div class="card col g10"><div class="row between"><div class="col g4"><span style="font-size:16px;font-weight:700">${l}</span><span class="sm mut">${nf(s.kcal)} kcal · ${nf(s.p)} P · ${nf(s.c)} C · ${nf(s.f)} G</span></div><button class="icon" style="background:var(--ink);color:#fff" data-act="regmeal" data-m="${k}" aria-label="Adicionar em ${l}">${I.plus}</button></div>
-    ${list.map((e) => { const t = eTot(e); return `<div class="item ${e.planned ? 'plan' : ''}" data-ak="${e.id}"><button data-act="edit" data-id="${e.id}" class="grow col g4" style="border:0;background:transparent;text-align:left;padding:0"><span style="font-size:14px;font-weight:600">${esc(e.name)}</span><span class="xs mut">${qty(e)} · ${esc(e.src)}${e.planned ? ' · planejado' : ''}</span></button>${e.planned && !fut ? `<button class="btn sm pri" data-act="ate" data-id="${e.id}">Comi</button>` : ''}<span class="b" style="font-size:14px">${nf(t.kcal)}</span></div>`; }).join('')}
+    ${list.map((e) => { const t = eTot(e); return `<div class="swr">${swBtn('e', e.id, e.name)}<div class="item ${e.planned ? 'plan' : ''}" data-ak="${e.id}"><button data-act="edit" data-id="${e.id}" class="grow col g4" style="border:0;background:transparent;text-align:left;padding:0"><span style="font-size:14px;font-weight:600">${esc(e.name)}</span><span class="xs mut">${qty(e)} · ${esc(e.src)}${e.planned ? ' · planejado' : ''}</span></button>${e.planned && !fut ? `<button class="btn sm pri" data-act="ate" data-id="${e.id}">Comi</button>` : ''}<span class="b" style="font-size:14px">${nf(t.kcal)}</span></div></div>`; }).join('')}
     ${!list.length ? `<div class="sm mut" style="padding:10px;border:1.5px dashed #CDD1CB;border-radius:12px;text-align:center">${fut ? 'Nada planejado ainda' : 'Nada registrado ainda'}</div>` : ''}</div>`;
   }).join('');
   return `<div class="pad col g16">
@@ -1143,13 +1144,15 @@ function resRow(f, kind, i) {
   return `<div class="item"><span class="grow col g4"><span class="b sm">${esc(f.name)}</span><span class="row g6"><span class="badge">${esc(f.src)}</span><span class="xs mut">${nf(f.per.kcal)} kcal · ${nf(f.per.p, 1)} P · ${nf(f.per.c, 1)} C · ${nf(f.per.f, 1)} G ${f.uo ? '/unidade' : '/100 g'}</span></span></span><button class="icon" style="background:var(--g);color:#fff;width:40px;height:40px" data-act="${kind}add" data-i="${i}" aria-label="Adicionar ${esc(f.name)}">${I.plus}</button></div>`;
 }
 function draftRow(x) {
-  if (!x.food) return `<div class="item" data-ak="${x.id}"><span class="grow col g4"><span class="b sm">“${esc(x.raw)}”</span><span class="xs" style="color:var(--rt);font-weight:600">Não encontrei. Use a busca para escolher o alimento.</span></span><button class="btn sm sec" data-act="drm" data-id="${x.id}">Remover</button></div>`;
+  if (!x.food) return `<div class="swr">${swBtn('d', x.id, x.raw)}<div class="item" data-ak="${x.id}"><span class="grow col g4"><span class="b sm">“${esc(x.raw)}”</span><span class="xs" style="color:var(--rt);font-weight:600">Não encontrei. Use a busca para escolher o alimento.</span></span><button class="btn sm sec" data-act="drm" data-id="${x.id}">Remover</button></div></div>`;
   const t = sumE([{ per: x.food.per, grams: x.grams }]);
   const alts = x.alts.length > 1 ? `<select class="alt" data-dalt="${x.id}">${x.alts.map((a, i) => `<option value="${i}" ${a.key === x.food.key ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>` : `<span class="b sm">${esc(x.food.name)}</span>`;
-  return `<div class="item" data-ak="${x.id}" style="align-items:flex-start"><button class="toggle" style="width:24px;height:24px;border-radius:7px;padding:0;align-items:center;justify-content:center;background:${x.on ? 'var(--g)' : '#CDD1CB'};color:#fff;margin-top:2px" data-act="don" data-id="${x.id}" aria-label="Incluir" aria-pressed="${x.on}">${x.on ? I.check : ''}</button>
+  return `<div class="swr">${swBtn('d', x.id, x.food.name)}<div class="item" data-ak="${x.id}" style="align-items:flex-start"><button class="toggle" style="width:24px;height:24px;border-radius:7px;padding:0;align-items:center;justify-content:center;background:${x.on ? 'var(--g)' : '#CDD1CB'};color:#fff;margin-top:2px" data-act="don" data-id="${x.id}" aria-label="Incluir" aria-pressed="${x.on}">${x.on ? I.check : ''}</button>
     <span class="grow col g4">${alts}<span class="row g6" style="flex-wrap:wrap"><span class="badge">${esc(x.food.src)}</span><span class="xs mut">${nf(t.p)} P · ${nf(t.c)} C · ${nf(t.f)} G</span></span>${x.est ? `<span class="xs" style="color:#8A5300;font-weight:600">Quantidade estimada — confira</span>` : ''}</span>
-    <span class="col g4" style="align-items:flex-end"><span class="row g4"><input class="num" type="number" inputmode="decimal" step="${x.food.uo ? 0.5 : 1}" data-dg="${x.id}" value="${x.food.uo ? x.grams / 100 : x.grams}"><span class="xs mut b">${x.food.uo ? 'un.' : 'g'}</span></span><span class="xs mut b" data-dk="${x.id}">${nf(t.kcal)} kcal</span></span></div>`;
+    <span class="col g4" style="align-items:flex-end"><span class="row g4"><input class="num" type="number" inputmode="decimal" step="${x.food.uo ? 0.5 : 1}" data-dg="${x.id}" value="${x.food.uo ? x.grams / 100 : x.grams}"><span class="xs mut b">${x.food.uo ? 'un.' : 'g'}</span></span><span class="xs mut b" data-dk="${x.id}">${nf(t.kcal)} kcal</span></span></div></div>`;
 }
+// botão de excluir que aparece ao arrastar o item para a esquerda
+function swBtn(k, id, name) { return `<button class="swdel" data-act="swdel" data-k="${k}" data-id="${id}" tabindex="-1" aria-label="Excluir ${esc(name || '')}">${I.trash}<span>Excluir</span></button>`; }
 function camCtl() {
   const o = S.reg.camOpt; if (!o) return '';
   const zs = o.zooms.length > 1 ? `<div class="seg" style="flex:1;grid-template-columns:repeat(${o.zooms.length},1fr)">${o.zooms.map((z) => `<button class="${o.zoom === z ? 'on' : ''}" data-act="camzoom" data-z="${z}">${z}×</button>`).join('')}</div>` : '';
@@ -1382,6 +1385,17 @@ const A = {
   dclear: () => { S.reg.draft = []; S.reg.transcript = ''; render(); },
   codego: () => lookupCode(document.getElementById('code').value),
   don: (el) => { const x = S.reg.draft.find((d) => d.id === el.dataset.id); x.on = !x.on; render(); },
+  swdel: (el) => {
+    const row = el.closest('.swr'), k = el.dataset.k, id = el.dataset.id; rOpen = null;
+    const done = async () => {
+      if (k === 'e') { S.days[S.date] = dayEntries(S.date).filter((x) => x.id !== id); render(); await saveDay(S.date); }
+      else { S.reg.draft = S.reg.draft.filter((d) => d.id !== id); render(); }
+    };
+    if (!row || reduceMotion()) { done(); return; }
+    const h = row.offsetHeight, it = row.querySelector('.item');
+    if (it) { it.style.transition = 'transform .16s ' + EASE; it.style.transform = 'translate3d(-100%,0,0)'; }
+    row.animate([{ height: h + 'px', opacity: 1 }, { height: '0px', opacity: 0 }], { duration: 220, delay: 90, easing: EASE, fill: 'forwards' }).finished.then(done, done);
+  },
   drm: (el) => { S.reg.draft = S.reg.draft.filter((d) => d.id !== el.dataset.id); render(); },
   recnew: () => newRec(),
   recedit: (el) => { const r = S.recipes.find((x) => x.id === el.dataset.id); if (r) newRec(r); },
@@ -1442,6 +1456,53 @@ const A = {
 // Ao abrir o app de câmera, o Android pode fechar o Prato para liberar memória.
 // Antes de sair, liberamos o leitor de texto e marcamos a tela; se o app reabrir, voltamos para ela.
 const PENDKEY = 'prato_cam_pendente';
+/* ---------- arrastar um alimento para a esquerda mostra "Excluir" ---------- */
+const SWW = 92;
+let rs = null, rOpen = null;
+function rowTo(it, x, anim) {
+  it.style.transition = anim ? 'transform .22s ' + EASE : 'none';
+  it.style.transform = x ? `translate3d(${x}px,0,0)` : '';
+}
+function rowClose(anim = true) { if (rOpen && rOpen.isConnected) { const it = rOpen.querySelector('.item'); if (it) rowTo(it, 0, anim); rOpen.classList.remove('open'); } rOpen = null; }
+document.addEventListener('touchstart', (ev) => {
+  rs = null;
+  const row = ev.target.closest('.swr');
+  if (rOpen && rOpen !== row) rowClose();
+  if (!row || ev.touches.length !== 1 || ev.target.closest('.swdel,input,select,textarea')) return;
+  const t = ev.touches[0];
+  if (t.clientX < 20 || t.clientX > window.innerWidth - 20) return; // gesto de voltar do Android
+  rs = { row, it: row.querySelector('.item'), x: t.clientX, y: t.clientY, base: row === rOpen ? -SWW : 0, off: 0, lock: null, raf: 0 };
+}, { passive: true });
+document.addEventListener('touchmove', (ev) => {
+  if (!rs || !rs.it) return;
+  const t = ev.touches[0], dx = t.clientX - rs.x, dy = t.clientY - rs.y;
+  if (rs.lock == null && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) rs.lock = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
+  if (rs.lock !== 'x') return;
+  let x = rs.base + dx;
+  if (x > 0) x = 0;
+  if (x < -SWW) x = -SWW - (-SWW - x) * 0.3; // resistência depois do botão
+  rs.off = x; rs.row.classList.add('open');
+  if (!rs.raf) rs.raf = requestAnimationFrame(() => { if (!rs) return; rs.raf = 0; rowTo(rs.it, rs.off, false); });
+}, { passive: true });
+function rowEnd() {
+  if (!rs) return;
+  const r = rs; rs = null; if (r.raf) cancelAnimationFrame(r.raf);
+  if (r.lock !== 'x' || !r.it) return;
+  const open = r.off < -SWW * 0.45;
+  rowTo(r.it, open ? -SWW : 0, true);
+  if (open) { rOpen = r.row; r.row.classList.add('open'); if (navigator.vibrate) navigator.vibrate(6); }
+  else { r.row.classList.remove('open'); if (rOpen === r.row) rOpen = null; }
+  r.row.dataset.swiped = String(Date.now()); // o toque que terminou o arrasto não deve abrir a edição
+}
+document.addEventListener('touchend', rowEnd, { passive: true });
+document.addEventListener('touchcancel', rowEnd, { passive: true });
+// com o item aberto, tocar nele só fecha; logo depois de arrastar, ignora o clique
+document.addEventListener('click', (ev) => {
+  const row = ev.target.closest('.swr');
+  if (!row || ev.target.closest('.swdel')) return;
+  if (row === rOpen || Date.now() - (+row.dataset.swiped || 0) < 350) { ev.preventDefault(); ev.stopPropagation(); if (row === rOpen) rowClose(); }
+}, true);
+
 /* ---------- arrastar para o lado troca o dia (tela Hoje) ----------
    O conteúdo acompanha o dedo; ao soltar, sai para o lado, o dia novo entra pelo outro lado
    e o anel/números deslizam do dia anterior. Os dias vizinhos são carregados antes, para não travar. */
@@ -1470,7 +1531,7 @@ document.addEventListener('touchstart', (ev) => {
   const t = ev.touches[0];
   // perto da borda é o gesto de voltar do Android; campos e controles também ficam de fora
   if (t.clientX < 28 || t.clientX > window.innerWidth - 28) return;
-  if (ev.target.closest('input,select,textarea,.sheet,[data-noswipe]')) return;
+  if (ev.target.closest('input,select,textarea,.sheet,[data-noswipe],.swr')) return;
   sw = { x: t.clientX, y: t.clientY, dx: 0, lock: null, raf: 0 };
   ensureDay(addDays(S.date, 1)).catch(() => {}); ensureDay(addDays(S.date, -1)).catch(() => {});
 }, { passive: true });
