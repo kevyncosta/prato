@@ -21,7 +21,7 @@ for (const u of users.docs) {
   const tokens = u.get('fcmTokens') || [];
   if (!tokens.length) { console.log(u.id.slice(0, 5) + '…', 'sem celular cadastrado'); continue; }
   const pesado = await db.doc(`users/${u.id}/weights/${hoje}`).get();
-  if (pesado.exists) continue;
+  if (pesado.exists && !manual) continue; // no teste manual envia mesmo assim
   // o agendamento roda várias vezes por manhã: registro à parte (o app não mexe nele) para mandar só uma vez por dia
   const marca = db.doc(`users/${u.id}/meta/lembrete`);
   if (!manual && (await marca.get()).get('enviado') === hoje) continue;
