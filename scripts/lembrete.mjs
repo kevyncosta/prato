@@ -10,15 +10,16 @@ const APP_URL = process.env.APP_URL || 'https://kevyncosta.github.io/prato/';
 
 const hoje = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 const hm = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
-const manual = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch';
+const manual = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' && process.env.ORIGEM !== 'agendado';
 // Só faz sentido lembrar de manhã (pesagem em jejum). Fora da janela, não envia.
-if (!manual && (hm < '06:00' || hm > '09:30')) { console.log(`São ${hm} em Brasília: fora da janela 06:00–09:30, nada a fazer.`); process.exit(0); }
+if (!manual && (hm < '05:50' || hm > '09:30')) { console.log(`São ${hm} em Brasília: fora da janela 06:00–09:30, nada a fazer.`); process.exit(0); }
 
 const users = await db.collection('users').where('reminder', '==', true).get();
 let enviados = 0;
+console.log(`${users.size} pessoa(s) com lembrete ligado.`);
 for (const u of users.docs) {
   const tokens = u.get('fcmTokens') || [];
-  if (!tokens.length) continue;
+  if (!tokens.length) { console.log(u.id.slice(0, 5) + '…', 'sem celular cadastrado'); continue; }
   const pesado = await db.doc(`users/${u.id}/weights/${hoje}`).get();
   if (pesado.exists) continue;
   // o agendamento roda várias vezes por manhã: registro à parte (o app não mexe nele) para mandar só uma vez por dia
@@ -36,6 +37,8 @@ for (const u of users.docs) {
     webpush: { headers: { Urgency: 'high', TTL: String(4 * 3600) } }
   });
   enviados += res.successCount;
+  // log sem dados pessoais (o repositório é público): só o começo do id e os códigos de erro
+  console.log(u.id.slice(0, 5) + '…', `${tokens.length} celular(es)`, `${res.successCount} ok`, res.responses.filter((r) => !r.success).map((r) => r.error?.code).join(', '));
   if (res.successCount) await marca.set({ enviado: hoje, em: admin.firestore.FieldValue.serverTimestamp() });
   const invalidos = res.responses
     .map((r, i) => (!r.success && ['messaging/registration-token-not-registered', 'messaging/invalid-registration-token'].includes(r.error?.code) ? tokens[i] : null))
