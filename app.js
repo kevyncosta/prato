@@ -6,6 +6,8 @@ import { getMessaging, getToken, isSupported } from 'https://www.gstatic.com/fir
 /* ---------- utilidades ---------- */
 const $app = document.getElementById('app');
 const CFG = self.APP_CONFIG || {};
+// conector do Claude (somente leitura), veja mcp/worker.js
+const MCP_URL = 'https://prato-mcp.costakevyn.workers.dev';
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = (n, d = 0) => Number(n || 0).toLocaleString('pt-BR', { maximumFractionDigits: d, minimumFractionDigits: d });
 const z2 = (n) => String(n).padStart(2, '0');
@@ -323,7 +325,8 @@ async function saveWeight(date, kg) {
 }
 async function saveProfile(p) {
   S.profile = { ...(S.profile || {}), ...p };
-  await setDoc(uref(), S.profile, { merge: true });
+  // grava só os campos alterados: regravar o perfil inteiro apagava o celular cadastrado no lembrete
+  await setDoc(uref(), p, { merge: true });
 }
 
 /* ---------- tendência de peso e ajuste automático ---------- */
@@ -384,12 +387,34 @@ async function enableReminder() {
     if (!CFG.vapidKey || CFG.vapidKey === 'COLE_AQUI') { toast('Falta configurar a chave de notificações (vapidKey).'); return; }
     const perm = await Notification.requestPermission();
     if (perm !== 'granted') { toast('Permissão de notificação negada. Libere nas configurações do Chrome.'); render(); return; }
-    const reg = await navigator.serviceWorker.ready;
-    const token = await getToken(getMessaging(fb.app), { vapidKey: CFG.vapidKey, serviceWorkerRegistration: reg });
-    await setDoc(uref(), { reminder: true, fcmTokens: arrayUnion(token), reminderHour: 6 }, { merge: true });
-    S.profile.reminder = true;
+    await registerPush();
     toast('Lembrete das 6h ativado neste celular.');
   } catch (e) { console.error(e); toast('Não consegui ativar: ' + (e.message || e)); }
+}
+async function registerPush() {
+  const reg = await navigator.serviceWorker.ready;
+  const token = await getToken(getMessaging(fb.app), { vapidKey: CFG.vapidKey, serviceWorkerRegistration: reg });
+  if (!token) throw new Error('sem token');
+  if (S.profile.reminder !== true || !(S.profile.fcmTokens || []).includes(token)) {
+    await setDoc(uref(), { reminder: true, fcmTokens: arrayUnion(token), reminderHour: 6 }, { merge: true });
+    S.profile.fcmTokens = [...new Set([...(S.profile.fcmTokens || []), token])];
+  }
+  S.profile.reminder = true;
+}
+// Lembrete ligado por padrão: só fica desligado se a pessoa desligou no Perfil.
+// Se a permissão já foi dada, recadastra o celular em silêncio a cada abertura (o token do Chrome muda de tempos em tempos).
+const reminderWanted = () => S.profile && S.profile.reminder !== false;
+const pushReady = () => 'Notification' in window && 'serviceWorker' in navigator && CFG.vapidKey && CFG.vapidKey !== 'COLE_AQUI';
+async function syncReminder() {
+  try {
+    if (!reminderWanted() || !pushReady() || Notification.permission !== 'granted' || !(await isSupported())) return;
+    await registerPush();
+  } catch (e) { console.warn('lembrete', e); }
+}
+function reminderNudge() {
+  if (!reminderWanted() || !pushReady() || Notification.permission !== 'default') return '';
+  try { if (+localStorage.getItem('prato_notif_later') > Date.now()) return ''; } catch (e) {}
+  return `<div class="alert a-g"><b>Ative o lembrete das 6h</b>Todo dia às 06:00 chega um aviso para se pesar, mesmo com o app fechado.<div class="row g8" style="margin-top:8px"><button class="btn sm pri" data-act="notif">Ativar</button><button class="btn sm ghost" data-act="notiflater">Agora não</button></div></div>`;
 }
 
 /* ---------- Open Food Facts ---------- */
@@ -904,7 +929,7 @@ function homeAlerts(d, tot, T) {
     if (w.n >= 2 && w.avg.p < T.prot * 0.9) out.push(['a-w', 'Proteína abaixo nesta semana', 'Média de ' + nf(w.avg.p) + ' g contra ' + nf(T.prot) + ' g.']);
     if (S.weights[today()] == null) out.push(['a-b', 'Peso de hoje ainda não registrado', '<button class="btn sm" data-act="weight" style="margin-top:8px">Registrar peso</button>']);
   }
-  return (isT ? sugHtml() : '') + out.map(alertHtml).join('');
+  return (isT ? sugHtml() + reminderNudge() : '') + out.map(alertHtml).join('');
 }
 const alertHtml = ([c, t, d]) => `<div class="alert ${c}"><b>${t}</b>${d}</div>`;
 function sugHtml() {
@@ -1013,7 +1038,7 @@ function vPerfil() {
   const T = targets(p);
   const kgL = (r) => nf(r, 2).replace(/0$/, '') + ' kg';
   const dirty = JSON.stringify(p) !== JSON.stringify(S.profile);
-  const reminderOn = S.profile.reminder && 'Notification' in window && Notification.permission === 'granted';
+  const reminderOn = reminderWanted() && 'Notification' in window && Notification.permission === 'granted';
   return `<div class="pad col g14">
     <div class="row between"><span class="h1">Perfil e metas</span></div>
     <div class="card row g12"><span class="icon" style="background:var(--gd);color:#fff;font-weight:700;width:48px;height:48px">${esc((p.name || '?')[0].toUpperCase())}</span><span class="col g4 grow"><span class="b">${esc(p.name || S.user.displayName || '')}</span><span class="sm mut">${S.admin ? 'Administrador da família' : 'Membro da família'} · ${esc(S.user.email || '')}</span></span></div>
@@ -1050,6 +1075,11 @@ function vPerfil() {
     <div class="card col g12"><span class="h3">Lembrete no celular</span>
       ${reminderOn ? alertHtml(['a-g', 'Lembrete das 6h ativado', 'Todo dia às 06:00 chega uma notificação para pesar e registrar, mesmo com o app fechado. Se você já registrou, ela não aparece.']) : `<span class="sm" style="color:var(--mut2);line-height:1.45">Receba às 06:00 uma notificação para se pesar e registrar, mesmo com o app fechado.</span><button class="btn pri" data-act="notif">Ativar lembrete das 6h</button>`}
       ${reminderOn ? `<button class="btn ghost" data-act="notifoff" style="align-self:flex-start">Desativar lembrete</button>` : ''}
+      ${'Notification' in window && Notification.permission === 'denied' && reminderWanted() ? alertHtml(['a-w', 'Notificações bloqueadas no Chrome', 'Toque no cadeado ao lado do endereço (ou em Configurações do site) e permita notificações para o Prato.']) : ''}
+    </div>
+    <div class="card col g12"><span class="h3">Claude</span>
+      <span class="sm" style="color:var(--mut2);line-height:1.45">Se você conectou o Prato ao Claude, ele pode ler seu perfil, refeições e peso (sem alterar nada). Desconectar corta o acesso na hora.</span>
+      <button class="btn sec" data-act="claudeoff">Desconectar o Claude</button>
     </div>
     ${S.admin ? vFamilia() : ''}
     <button class="btn sec" data-act="logout">Sair da conta</button>
@@ -1111,6 +1141,36 @@ function recStrip() {
     ${recs.length ? `<div class="row g8" style="overflow-x:auto;padding-bottom:4px">${recs.map((f) => { const own = S.recipes.find((r) => 'r' + r.id === f.id);
       return `<div class="card row g4" style="padding:0;flex-shrink:0;border-radius:14px;align-items:stretch"><button class="col g4" style="border:0;background:none;padding:10px 4px 10px 14px;text-align:left" data-act="recadd" data-id="${esc(f.id)}"><span class="b sm">${esc(f.name)}</span><span class="xs mut">${nf(f.per.kcal)} kcal/100 g${f.serving ? ' · porção ' + nf(f.serving) + ' g' : ''}</span></button>${own ? `<button class="icon" style="background:none;width:38px;height:auto;border-radius:0 14px 14px 0" data-act="recedit" data-id="${esc(own.id)}" aria-label="Editar ${esc(f.name)}">${I.pen}</button>` : '<span style="width:10px"></span>'}</div>`; }).join('')}</div>`
     : '<span class="xs mut" style="line-height:1.45">Cadastre uma receita inteira (sopa, molho, nhoque…) e registre só a porção que comer.</span>'}</div>`;
+}
+/* ---------- conectar ao Claude ----------
+   O Claude abre este app com #claude=<pedido>. A pessoa aprova aqui, já logada, e o app manda
+   o login para o conector (mcp/worker.js), que só lê os dados dela. */
+function vClaude() {
+  const c = S.claude || {};
+  return `<div class="pad col g14" style="padding-bottom:40px">
+    <div class="row g12"><button class="icon" data-act="claudeno" aria-label="Recusar">${I.back}</button><span class="h1 grow" style="font-size:22px">Conectar ao Claude</span></div>
+    <div class="card col g12">
+      <span class="b">O Claude quer ler seus dados do Prato</span>
+      <span class="sm" style="line-height:1.5">Se você permitir, o Claude poderá <b>consultar</b>:</span>
+      <span class="sm" style="line-height:1.7">• seu perfil e suas metas<br>• o que você registrou em cada dia<br>• seu histórico de peso</span>
+      <span class="sm" style="line-height:1.5"><b>Somente leitura:</b> o Claude não consegue registrar, editar nem apagar nada, e não vê os dados de outras pessoas da família. Você pode desconectar quando quiser em Perfil.</span>
+    </div>
+    ${alertHtml(['a-w', 'Só permita se foi você', 'Toque em Permitir apenas se você acabou de pedir essa conexão no Claude. Se recebeu este link de alguém, toque em Recusar.'])}
+    <div class="row g10"><button class="btn sec" data-act="claudeno" ${c.busy ? 'disabled' : ''}>Recusar</button><button class="btn pri grow" data-act="claudeok" ${c.busy ? 'disabled' : ''}>${c.busy ? '<span class="spin"></span> Conectando…' : 'Permitir'}</button></div>
+  </div>`;
+}
+async function claudeAnswer(approve) {
+  const c = S.claude; if (!c || c.busy) return;
+  c.busy = true; render();
+  try {
+    const body = { req: c.req, approve };
+    if (approve) body.refreshToken = fb.auth.currentUser && fb.auth.currentUser.refreshToken;
+    const r = await fetch(MCP_URL + '/authorize/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    try { sessionStorage.removeItem('prato_claude'); } catch (e) {}
+    if (j.redirect && /^https:\/\/(claude\.ai|claude\.com)\//.test(j.redirect)) { location.href = j.redirect; return; }
+    S.claude = null; S.view = 'hoje'; toast(j.error || 'Não consegui conectar. Tente de novo pelo Claude.'); render();
+  } catch (e) { c.busy = false; toast('Sem conexão. Tente de novo.'); render(); }
 }
 function vReceita() {
   const R = S.rec; if (!R) return vRegistrar();
@@ -1269,8 +1329,8 @@ function render() {
   else if (S.loading) html = '<div class="center"><div class="spin"></div></div>';
   else if (!S.profile || !S.profile.age) html = vOnboarding();
   else {
-    const v = { hoje: vHoje, progresso: vProgresso, historico: vHistorico, perfil: vPerfil, registrar: vRegistrar, receita: vReceita }[S.view] || vHoje;
-    html = v() + (S.view !== 'registrar' && S.view !== 'receita' ? nav() : '') + vSheet();
+    const v = { hoje: vHoje, progresso: vProgresso, historico: vHistorico, perfil: vPerfil, registrar: vRegistrar, receita: vReceita, claude: vClaude }[S.view] || vHoje;
+    html = v() + (!['registrar', 'receita', 'claude'].includes(S.view) ? nav() : '') + vSheet();
   }
   if (S.toast) html += `<div class="toast" role="status">${esc(S.toast)}</div>`;
   // reaproveita o campo em que a pessoa está digitando e o vídeo da câmera:
@@ -1468,6 +1528,10 @@ const A = {
   kmode: (el) => { S.pdraft.kcalMode = el.dataset.k; if (el.dataset.k === 'manual' && !(+S.pdraft.manualKcal > 0)) S.pdraft.manualKcal = targets(S.pdraft).auto; render(); },
   autoadj: async () => { await saveProfile({ autoAdjust: !S.profile.autoAdjust }); if (S.pdraft) S.pdraft.autoAdjust = S.profile.autoAdjust; render(); },
   notif: async () => { await enableReminder(); render(); },
+  notiflater: () => { try { localStorage.setItem('prato_notif_later', String(Date.now() + 3 * 864e5)); } catch (e) {} render(); },
+  claudeoff: async () => { await saveProfile({ mcpRevokedAt: Date.now() }); toast('Claude desconectado. Para usar de novo, conecte pelo Claude.'); },
+  claudeok: () => claudeAnswer(true),
+  claudeno: () => claudeAnswer(false),
   notifoff: async () => { await saveProfile({ reminder: false }); S.pdraft = null; toast('Lembrete desativado.'); render(); },
   invite: async () => {
     const code = (crypto.getRandomValues(new Uint32Array(3))).reduce((a, n) => a + n.toString(36), '').slice(0, 14);
@@ -1647,6 +1711,8 @@ async function loadMembers() {
 async function start() {
   if (window.top !== window.self) { $app.innerHTML = '<div class="center"><span class="h2">Abra o Prato pelo endereço oficial.</span></div>'; return; }
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  const cm = location.hash.match(/^#claude=([A-Za-z0-9_-]{20,100})$/);
+  if (cm) { try { sessionStorage.setItem('prato_claude', JSON.stringify({ req: cm[1], t: Date.now() })); } catch (e) {} history.replaceState(null, '', location.pathname + location.search); }
   const inv = new URLSearchParams(location.search).get('convite');
   if (inv) localStorage.setItem('prato_convite', inv);
   if (!configured()) { gate = 'setup'; render(); return; }
@@ -1670,6 +1736,8 @@ async function start() {
       loadMembers();
       maybeAutoAdjust();
       if (location.hash === '#peso') { S.sheet = { type: 'weight', date: today(), kg: curWeight() }; history.replaceState(null, '', location.pathname); }
+      try { const c = JSON.parse(sessionStorage.getItem('prato_claude') || 'null'); if (c && Date.now() - c.t < 14 * 60000 && S.profile) { S.claude = { req: c.req, busy: false }; S.view = 'claude'; } else sessionStorage.removeItem('prato_claude'); } catch (e) {}
+      syncReminder();
       try {
         const p = JSON.parse(sessionStorage.getItem(PENDKEY) || 'null'); sessionStorage.removeItem(PENDKEY);
         if (p && Date.now() - p.t < 15 * 60000) {
