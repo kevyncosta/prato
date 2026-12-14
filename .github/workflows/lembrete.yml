@@ -6,7 +6,13 @@ on:
     # Por isso tentamos a cada 10 minutos entre 06:03 e 09:53 de Brasília (09–12 UTC), fora da hora cheia,
     # e o script só envia uma vez por dia, entre 06:00 e 09:30. Se o GitHub atrasar além disso, não envia.
     - cron: '3,13,23,33,43,53 9-12 * * *'
-  workflow_dispatch: {}
+  # O disparo das 06:00 vem do Cloudflare (mcp/worker.js), que é pontual. O agendamento acima fica de reserva.
+  workflow_dispatch:
+    inputs:
+      origem:
+        description: 'agendado = envia só uma vez por dia e só de manhã; manual = envia agora (teste)'
+        required: false
+        default: manual
 
 concurrency:
   group: lembrete
@@ -28,6 +34,7 @@ jobs:
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           APP_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+          ORIGEM: ${{ inputs.origem }}
         run: |
           npm install --no-audit --no-fund --silent
           node lembrete.mjs
