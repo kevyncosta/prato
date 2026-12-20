@@ -1175,7 +1175,7 @@ const FORA = {
   macarr: { g: 'ref', nome: 'Macarronada', k: 696, p: 27, c: 102, f: 19, u: 0.25 },
   maos: { g: 'ref', nome: 'Montar pelas mãos', kind: 'maos', k: 0, p: 0, c: 0, f: 0, u: 0.25 },
   xis: { g: 'lanche', nome: 'Xis', k: 1255, p: 60, c: 102, f: 68, u: 0.3 },
-  hamb: { g: 'lanche', nome: 'Hambúrguer artesanal + batata', k: 1389, p: 59, c: 116, f: 78, u: 0.3 },
+  hamb: { g: 'lanche', nome: 'Hambúrguer artesanal', k: 989, p: 52, c: 63, f: 58, u: 0.3 },
   pizza: { g: 'lanche', nome: 'Pizza', kind: 'qtd', un: 'Fatias', k: 337, p: 18, c: 36, f: 14, u: 0.3 },
   pastel: { g: 'lanche', nome: 'Pastel', kind: 'qtd', un: 'Pastéis', k: 527, p: 12, c: 60, f: 28, u: 0.3 },
   coxinha: { g: 'lanche', nome: 'Coxinha / salgado', kind: 'qtd', un: 'Salgados', k: 340, p: 12, c: 41, f: 14, u: 0.3 },
@@ -1195,15 +1195,19 @@ const FMAOS = [
   ['concha', 'Conchas de feijão', '≈ 85 kcal cada', { k: 85, p: 5, c: 14, f: 1 }],
   ['polegar', 'Polegares de gordura', 'óleo, manteiga, maionese · ≈ 90 kcal', { k: 90, p: 0, c: 0, f: 10 }]
 ];
+// opções do hambúrguer artesanal; a batata frita (150 g, TACO) é opcional
+const FHAMB = [['batata', '+ Batata frita', { k: 400, p: 7.5, c: 53, f: 20 }], ['dupla', 'Carne dupla', { k: 290, p: 20, c: 6, f: 21 }], ['bacon', 'Bacon', { k: 200, p: 8, c: 0, f: 19 }]];
+// itens salvos antes da mudança não têm hb: eles eram com batata
+const hbOf = (c) => c.hb || { batata: true };
 const FPORC = [['Pequena', 0.75], ['Normal', 1], ['Grande', 1.3]];
-const foraNew = (sel = 'pf_frango') => ({ sel, porc: 1, xis: {}, extras: {}, peso: 500, qtd: 1, tipo: 'media', palma: 1, punho: 1, concha: 1, polegar: 0, salada: true });
+const foraNew = (sel = 'pf_frango') => ({ sel, porc: 1, xis: {}, hb: {}, extras: {}, peso: 500, qtd: 1, tipo: 'media', palma: 1, punho: 1, concha: 1, polegar: 0, salada: true });
 function foraCalc(c) {
   const m = FORA[c.sel] || FORA.pf_frango, b = { k: 0, p: 0, c: 0, f: 0 };
   const add = (o, x) => { b.k += o.k * x; b.p += o.p * x; b.c += o.c * x; b.f += o.f * x; };
   if (m.kind === 'kg') add(m, c.peso / 100);
   else if (m.kind === 'pratos') add(m, c.qtd);
   else if (m.kind === 'maos') { add(FPALMA[c.tipo] || FPALMA.media, c.palma); FMAOS.slice(1).forEach(([k, , , o]) => add(o, c[k])); if (c.salada) add({ k: 15, p: 1, c: 3, f: 0 }, 1); }
-  else { add(m, m.kind === 'qtd' ? c.qtd : 1); if (c.sel === 'xis') FXIS.forEach(([id, , d]) => { if (d && c.xis[id]) add(d, 1); }); }
+  else { add(m, m.kind === 'qtd' ? c.qtd : 1); if (c.sel === 'xis') FXIS.forEach(([id, , d]) => { if (d && c.xis[id]) add(d, 1); }); if (c.sel === 'hamb') { const h = hbOf(c); FHAMB.forEach(([id, , d]) => { if (h[id]) add(d, 1); }); } }
   const mult = (x) => { b.k *= x; b.p *= x; b.c *= x; b.f *= x; };
   if (!m.kind || m.kind === 'qtd') mult(c.porc);
   if (c.sel === 'xis' && c.xis.meio) mult(0.5);
@@ -1214,6 +1218,7 @@ function foraCalc(c) {
 function foraName(c) {
   const m = FORA[c.sel];
   if (c.sel === 'xis') { const on = FXIS.filter(([id]) => c.xis[id]).map(([, n]) => n.replace('+', '').toLowerCase()); return 'Xis' + (on.length ? ' ' + on.join(', ') : ''); }
+  if (c.sel === 'hamb') { const h = hbOf(c), on = FHAMB.filter(([id]) => h[id]).map(([id, n]) => (id === 'batata' ? 'batata' : n.toLowerCase())); return 'Hambúrguer artesanal' + (on.length ? ' + ' + on.join(', ') : ''); }
   if (m.kind === 'kg') return 'Self-service ' + nf(c.peso) + ' g';
   if (m.kind === 'pratos') return 'Buffet livre · ' + c.qtd + (c.qtd === 1 ? ' prato' : ' pratos');
   if (m.kind === 'maos') return 'Refeição fora (pelas mãos)';
@@ -1238,6 +1243,7 @@ function vFora() {
   if (m.kind === 'qtd' || m.kind === 'pratos') opts += step('qtd', c.qtd, m.kind === 'pratos' ? 'Pratos cheios' : m.un);
   if (m.kind === 'kg') opts += `<div class="col g8">${step('peso', nf(c.peso) + ' g', 'Peso do ticket', '145 kcal a cada 100 g')}<span class="xs mut" style="line-height:1.45">Sem ticket, deixe 500 g, um prato cheio. Com o peso do ticket a faixa cai para ±15%.</span></div>`;
   if (c.sel === 'xis') opts += `<div class="col g8"><span class="b sm">Como era o xis</span><div class="row g8" style="flex-wrap:wrap">${FXIS.map(([id, n]) => chip(!!c.xis[id], 'fxis', `data-id="${id}"`, n)).join('')}</div></div>`;
+  if (c.sel === 'hamb') { const h = hbOf(c); opts += `<div class="col g8"><span class="b sm">Como era o hambúrguer</span><div class="row g8" style="flex-wrap:wrap">${FHAMB.map(([id, n]) => chip(!!h[id], 'fhamb', `data-id="${id}"`, n)).join('')}</div></div>`; }
   if (m.kind === 'maos') opts += `<div class="col g12"><span class="b sm">Conte com a mão</span><div class="seg" style="grid-template-columns:repeat(3,1fr)">${[['magra', 'Magra'], ['media', 'Média'], ['gorda', 'Gorda']].map(([id, n]) => seg(c.tipo === id, 'ftipo', `data-v="${id}"`, n)).join('')}</div>${FMAOS.map(([k, l, sub]) => step(k, c[k], l, sub)).join('')}${chip(c.salada, 'fsalada', 'style="align-self:flex-start"', 'Salada à vontade (15 kcal)')}</div>`;
   opts += `<div class="col g8"><span class="b sm">Teve mais alguma coisa?</span><div class="row g8" style="flex-wrap:wrap">${FEX.map(([id, n]) => chip(!!c.extras[id], 'fext', `data-id="${id}"`, n)).join('')}</div></div>`;
   return `<div class="col g14">
@@ -1284,7 +1290,7 @@ async function foraSave() {
 }
 function foraEdit(e) {
   const est = foraEst(e); if (!est || !est.cfg) return false;
-  const cfg = { ...foraNew(), ...est.cfg }, mod = est.modelo && (S.foraModels || []).find((x) => x.id === est.modelo);
+  const cfg = { ...foraNew(), hb: undefined, ...est.cfg }, mod = est.modelo && (S.foraModels || []).find((x) => x.id === est.modelo);
   S.reg = { ...S.reg, meal: e.meal, date: S.date, draft: [], mode: 'fora' };
   S.fora = { grupo: (FORA[cfg.sel] || {}).g || 'ref', cfg, salvar: false, nome: mod ? mod.nome : '', modelo: mod ? mod.id : null, editId: e.id };
   go('registrar'); return true;
@@ -1292,7 +1298,7 @@ function foraEdit(e) {
 const FORA_ACT = {
   fgrupo: (el) => { const F = S.fora; F.grupo = el.dataset.g; F.modelo = null; F.cfg = foraNew(F.grupo === 'lanche' ? 'xis' : 'pf_frango'); render(); },
   fsel: (el) => { const F = S.fora; F.modelo = null; F.nome = F.salvar ? F.nome : ''; F.cfg = foraNew(el.dataset.id); render(); },
-  fmine: (el) => { const F = S.fora, x = (S.foraModels || []).find((m) => m.id === el.dataset.id); if (!x) return; F.modelo = x.id; F.nome = x.nome; F.salvar = false; F.delOk = false; F.cfg = { ...foraNew(), ...JSON.parse(JSON.stringify(x.cfg)) }; render(); },
+  fmine: (el) => { const F = S.fora, x = (S.foraModels || []).find((m) => m.id === el.dataset.id); if (!x) return; F.modelo = x.id; F.nome = x.nome; F.salvar = false; F.delOk = false; F.cfg = { ...foraNew(), hb: undefined, ...JSON.parse(JSON.stringify(x.cfg)) }; render(); },
   fmdel: () => { const F = S.fora; if (!F.delOk) { F.delOk = true; render(); return; } const id = F.modelo; S.foraModels = (S.foraModels || []).filter((x) => x.id !== id); deleteDoc(uref('fora', id)).catch(() => {}); F.modelo = null; F.nome = ''; F.delOk = false; render(); toast('Modelo apagado.'); },
   fporc: (el) => { S.fora.cfg.porc = +el.dataset.v; render(); },
   ftipo: (el) => { S.fora.cfg.tipo = el.dataset.v; render(); },
@@ -1305,6 +1311,7 @@ const FORA_ACT = {
     if (x[id] && ['bacon', 'calabresa', 'dupla'].includes(id)) x.tudo = false;
     render();
   },
+  fhamb: (el) => { const c = S.fora.cfg; c.hb = { ...hbOf(c) }; c.hb[el.dataset.id] = !c.hb[el.dataset.id]; render(); },
   fext: (el) => { const x = S.fora.cfg.extras; x[el.dataset.id] = !x[el.dataset.id]; render(); },
   fsalada: () => { S.fora.cfg.salada = !S.fora.cfg.salada; render(); },
   fsalvar: () => { S.fora.salvar = !S.fora.salvar; render(); if (S.fora.salvar) setTimeout(() => document.querySelector('[data-ff="nome"]')?.focus(), 50); },
